@@ -108,11 +108,11 @@ export function enqueueMapRun(
         if (ops.ops.length > 0 || (ops.markTurnIdsMapped?.length ?? 0) > 0) {
           sessionStore.applyMapOps(sessionId, ops);
         }
-        // The LLM failed and the heuristic mapped instead: say so, or it looks like it worked
+        // The LLM failed and the heuristic mapped instead: warn so it doesn't look like the LLM ran
         sessionStore.broadcast(sessionId, {
           type: "mapper.status",
           ...(fallbackReason
-            ? { status: "error", message: fallbackReason }
+            ? { status: "warning", message: fallbackReason }
             : { status: "idle" }),
         });
       } catch (err) {

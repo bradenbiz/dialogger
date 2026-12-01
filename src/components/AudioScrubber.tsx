@@ -4,6 +4,7 @@ import Play from "lucide-react/icons/play";
 import Volume2 from "lucide-react/icons/volume-2";
 import VolumeX from "lucide-react/icons/volume-x";
 import ZoomIn from "lucide-react/icons/zoom-in";
+import { Tooltip } from "@/components/ui/Tooltip";
 
 interface AudioScrubberProps {
   src: string;
@@ -184,18 +185,19 @@ export function AudioScrubber({
       {/* Row 1: Play/Pause + Editable Jump-to-Timecode + Speed + Mute */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <button
-            type="button"
-            onClick={togglePlay}
-            className="w-7 h-7 rounded-full bg-stone-900 text-white hover:bg-stone-800 flex items-center justify-center shrink-0 transition"
-            title={playing ? "Pause" : "Play"}
-          >
-            {playing ? (
-              <Pause className="w-3.5 h-3.5 fill-current" />
-            ) : (
-              <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
-            )}
-          </button>
+          <Tooltip content={playing ? "Pause" : "Play"} label>
+            <button
+              type="button"
+              onClick={togglePlay}
+              className="cursor-pointer w-7 h-7 rounded-full bg-stone-900 text-white hover:bg-stone-800 flex items-center justify-center shrink-0 transition"
+            >
+              {playing ? (
+                <Pause className="w-3.5 h-3.5 fill-current" />
+              ) : (
+                <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+              )}
+            </button>
+          </Tooltip>
 
           {editingTime ? (
             <form
@@ -220,44 +222,47 @@ export function AudioScrubber({
               </span>
             </form>
           ) : (
-            <button
-              type="button"
-              onClick={() => {
-                setTimeDraft(formatClock(currentTime));
-                setEditingTime(true);
-              }}
-              title="Click to jump to an exact timestamp (e.g. 2:15 or 1:05:30)"
-              className="font-mono-code text-xs font-medium text-stone-800 hover:bg-stone-200/70 px-1.5 py-0.5 rounded transition"
-            >
-              {formatClock(currentTime)}{" "}
-              <span className="text-stone-400">
-                / {formatClock(effectiveDuration)}
-              </span>
-            </button>
+            <Tooltip content="Click to jump to an exact timestamp (e.g. 2:15 or 1:05:30)">
+              <button
+                type="button"
+                onClick={() => {
+                  setTimeDraft(formatClock(currentTime));
+                  setEditingTime(true);
+                }}
+                className="cursor-pointer font-mono-code text-xs font-medium text-stone-800 hover:bg-stone-200/70 px-1.5 py-0.5 rounded transition"
+              >
+                {formatClock(currentTime)}{" "}
+                <span className="text-stone-400">
+                  / {formatClock(effectiveDuration)}
+                </span>
+              </button>
+            </Tooltip>
           )}
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
-          <button
-            type="button"
-            onClick={cycleSpeed}
-            className="px-1.5 py-0.5 rounded-md bg-white border border-stone-200 text-[10px] font-mono-code font-semibold text-stone-600 hover:bg-stone-100"
-            title="Playback speed"
-          >
-            {SPEEDS[speedIdx]}×
-          </button>
-          <button
-            type="button"
-            onClick={() => setMuted((m) => !m)}
-            className="p-1 rounded-md text-stone-500 hover:bg-stone-200/60 hover:text-stone-800"
-            title={muted ? "Unmute" : "Mute"}
-          >
-            {muted ? (
-              <VolumeX className="w-3.5 h-3.5" />
-            ) : (
-              <Volume2 className="w-3.5 h-3.5" />
-            )}
-          </button>
+          <Tooltip content="Playback speed">
+            <button
+              type="button"
+              onClick={cycleSpeed}
+              className="cursor-pointer px-1.5 py-0.5 rounded-md bg-white border border-stone-200 text-[10px] font-mono-code font-semibold text-stone-600 hover:bg-stone-100"
+            >
+              {SPEEDS[speedIdx]}×
+            </button>
+          </Tooltip>
+          <Tooltip content={muted ? "Unmute" : "Mute"} label>
+            <button
+              type="button"
+              onClick={() => setMuted((m) => !m)}
+              className="cursor-pointer p-1 rounded-md text-stone-500 hover:bg-stone-200/60 hover:text-stone-800"
+            >
+              {muted ? (
+                <VolumeX className="w-3.5 h-3.5" />
+              ) : (
+                <Volume2 className="w-3.5 h-3.5" />
+              )}
+            </button>
+          </Tooltip>
         </div>
       </div>
 
@@ -314,7 +319,7 @@ export function AudioScrubber({
                       setZoom(val);
                       setWindowAnchor(currentTime);
                     }}
-                    className={`px-1.5 py-0.2 rounded text-[10px] font-semibold transition ${
+                    className={`cursor-pointer px-1.5 py-0.2 rounded text-[10px] font-semibold transition ${
                       zoom === val
                         ? "bg-white text-stone-900 shadow-2xs"
                         : "text-stone-500 hover:text-stone-800"
@@ -328,40 +333,41 @@ export function AudioScrubber({
 
             {zoom !== "full" && (
               <div>
-                <div
-                  onWheel={(e) => {
-                    e.preventDefault();
-                    const delta = e.deltaY > 0 ? 2 : -2;
-                    seekTo(currentTime + delta, false);
-                  }}
-                  title="Drag for second-by-second scrubbing, or scroll wheel to nudge ±2s"
-                  className="relative h-5 flex items-center"
-                >
-                  <div className="w-full h-2 rounded-full bg-blue-100 border border-blue-200/80 relative overflow-hidden">
+                <Tooltip content="Drag for second-by-second scrubbing, or scroll wheel to nudge ±2s">
+                  <div
+                    onWheel={(e) => {
+                      e.preventDefault();
+                      const delta = e.deltaY > 0 ? 2 : -2;
+                      seekTo(currentTime + delta, false);
+                    }}
+                    className="relative h-5 flex items-center"
+                  >
+                    <div className="w-full h-2 rounded-full bg-blue-100 border border-blue-200/80 relative overflow-hidden">
+                      <div
+                        style={{ width: `${finePct}%` }}
+                        className="absolute inset-y-0 left-0 bg-blue-600 rounded-full"
+                      />
+                    </div>
+                    {/* Playhead knob */}
                     <div
-                      style={{ width: `${finePct}%` }}
-                      className="absolute inset-y-0 left-0 bg-blue-600 rounded-full"
+                      style={{ left: `calc(${finePct}% - 6px)` }}
+                      className="absolute w-3 h-3 rounded-full bg-white border-2 border-blue-700 shadow-xs pointer-events-none"
+                    />
+                    <input
+                      type="range"
+                      min={fineBounds.start}
+                      max={fineBounds.end}
+                      step={0.25}
+                      value={Math.max(
+                        fineBounds.start,
+                        Math.min(fineBounds.end, currentTime)
+                      )}
+                      onChange={(e) => seekTo(Number(e.target.value), false)}
+                      aria-label="Zoomed fine audio scrubber"
+                      className="absolute inset-0 w-full opacity-0 cursor-pointer"
                     />
                   </div>
-                  {/* Playhead knob */}
-                  <div
-                    style={{ left: `calc(${finePct}% - 6px)` }}
-                    className="absolute w-3 h-3 rounded-full bg-white border-2 border-blue-700 shadow-xs pointer-events-none"
-                  />
-                  <input
-                    type="range"
-                    min={fineBounds.start}
-                    max={fineBounds.end}
-                    step={0.25}
-                    value={Math.max(
-                      fineBounds.start,
-                      Math.min(fineBounds.end, currentTime)
-                    )}
-                    onChange={(e) => seekTo(Number(e.target.value), false)}
-                    aria-label="Zoomed fine audio scrubber"
-                    className="absolute inset-0 w-full opacity-0 cursor-pointer"
-                  />
-                </div>
+                </Tooltip>
                 <div className="flex items-center justify-between font-mono-code text-[9px] text-stone-400">
                   <span>{formatClock(fineBounds.start)}</span>
                   <span>{formatClock((fineBounds.start + fineBounds.end) / 2)}</span>
@@ -387,15 +393,15 @@ export function AudioScrubber({
             [60, "+1m"],
           ] as const
         ).map(([delta, label]) => (
-          <button
-            key={label}
-            type="button"
-            onClick={() => seekTo(currentTime + delta, Math.abs(delta) >= 15)}
-            className="py-1 rounded-md bg-white border border-stone-200 text-[10px] font-mono-code font-medium text-stone-600 hover:bg-stone-100 hover:text-stone-900 transition"
-            title={`Jump ${label}`}
-          >
-            {label}
-          </button>
+          <Tooltip key={label} content={`Jump ${label}`}>
+            <button
+              type="button"
+              onClick={() => seekTo(currentTime + delta, Math.abs(delta) >= 15)}
+              className="cursor-pointer py-1 rounded-md bg-white border border-stone-200 text-[10px] font-mono-code font-medium text-stone-600 hover:bg-stone-100 hover:text-stone-900 transition"
+            >
+              {label}
+            </button>
+          </Tooltip>
         ))}
       </div>
     </div>

@@ -54,6 +54,9 @@ export default defineHandler((event) => {
   const send = (data: SessionSSEEvent) => void stream.push(JSON.stringify(data));
 
   send({ type: "session.snapshot", session });
+  const live = sessionStore.getLiveStatus(session.id);
+  if (live.speech) send(live.speech);
+  if (live.mapper) send(live.mapper);
   const unsubscribe = sessionStore.subscribe(session.id, send);
   const keepAlive = setInterval(() => {
     void stream.pushComment(`ping ${Date.now()}`);

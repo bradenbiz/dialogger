@@ -40,12 +40,12 @@ export const ErrorResponseSchema = named(
 );
 export type ErrorResponse = z.infer<typeof ErrorResponseSchema>;
 
-export const CancelledResponseSchema = named(
-  "CancelledResponse",
-  z.object({ cancelled: z.literal(true) }),
-  "Returned when the job was stopped or superseded by a newer one before finishing."
+export const JobStartedResponseSchema = named(
+  "JobStartedResponse",
+  z.object({ started: z.literal(true) }),
+  "The job was accepted and runs in the background. Progress, turns, the final `speech.status` (`idle` or `error`), and mapping arrive on the session's SSE events."
 );
-export type CancelledResponse = z.infer<typeof CancelledResponseSchema>;
+export type JobStartedResponse = z.infer<typeof JobStartedResponseSchema>;
 
 export const SessionResponseSchema = named(
   "SessionResponse",
@@ -267,20 +267,6 @@ export type UpdateTurnResponse = z.infer<typeof UpdateTurnResponseSchema>;
 
 // --- Transcription & audio ---
 
-export const TranscribeFileResponseSchema = named(
-  "TranscribeFileResponse",
-  z.object({
-    asrModel: z.string(),
-    diarizationModel: z.string(),
-    duration: z.number(),
-    text: z.string(),
-    turnsAdded: z.number().int(),
-    turns: z.array(TranscriptTurnSchema),
-    session: DialogueSessionSchema,
-  })
-);
-export type TranscribeFileResponse = z.infer<typeof TranscribeFileResponseSchema>;
-
 export const TranscribeSavedAudioRequestSchema = named(
   "TranscribeSavedAudioRequest",
   z.object({
@@ -294,19 +280,6 @@ export const TranscribeSavedAudioRequestSchema = named(
   })
 );
 export type TranscribeSavedAudioRequest = z.infer<typeof TranscribeSavedAudioRequestSchema>;
-
-export const TranscribeSavedAudioResponseSchema = named(
-  "TranscribeSavedAudioResponse",
-  z.object({
-    asrModel: z.string(),
-    diarizationModel: z.string(),
-    turnsAdded: z.number().int(),
-    stagedResetDone: z.boolean(),
-    cancelled: z.boolean(),
-    session: DialogueSessionSchema,
-  })
-);
-export type TranscribeSavedAudioResponse = z.infer<typeof TranscribeSavedAudioResponseSchema>;
 
 export const TrimAudioRequestSchema = named(
   "TrimAudioRequest",
@@ -359,20 +332,6 @@ export const YouTubeImportRequestSchema = named(
   })
 );
 export type YouTubeImportRequest = z.infer<typeof YouTubeImportRequestSchema>;
-
-export const YouTubeImportResponseSchema = named(
-  "YouTubeImportResponse",
-  z.object({
-    metadata: YouTubeMetadataSchema,
-    asrModel: z.string(),
-    diarizationModel: z.string(),
-    duration: z.number(),
-    turnsAdded: z.number().int(),
-    cancelled: z.boolean().optional(),
-    session: DialogueSessionSchema,
-  })
-);
-export type YouTubeImportResponse = z.infer<typeof YouTubeImportResponseSchema>;
 
 // --- Map ---
 

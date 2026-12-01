@@ -5,6 +5,7 @@ import Square from "lucide-react/icons/square";
 import type { DialogueSession, SessionAudioMeta } from "@shared/schemas/models";
 import { AudioScrubber, parseClock } from "@/components/AudioScrubber";
 import { formatTime } from "@/lib/format";
+import { Tooltip } from "@/components/ui/Tooltip";
 
 interface SessionAudioControlsProps {
   session: DialogueSession;
@@ -56,7 +57,7 @@ export function SessionAudioControls({
           <button
             type="button"
             onClick={onStopTranscribing}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-semibold hover:bg-rose-700 transition"
+            className="cursor-pointer inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-semibold hover:bg-rose-700 transition"
           >
             <Square className="w-3 h-3 fill-current" />
             Stop Diarizing
@@ -66,7 +67,7 @@ export function SessionAudioControls({
             <button
               type="button"
               onClick={() => onTranscribeSavedAudio(0)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-stone-900 text-white text-[11px] font-semibold hover:bg-stone-800 transition"
+              className="cursor-pointer inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-stone-900 text-white text-[11px] font-semibold hover:bg-stone-800 transition"
             >
               <Play className="w-3 h-3 fill-current text-amber-400" />
               {session.turns.length > 0
@@ -74,34 +75,36 @@ export function SessionAudioControls({
                 : "Diarize & Map Audio"}
             </button>
             {playheadSec >= 3 && (
+              <Tooltip content="Start diarizing and mapping from the current audio playhead position">
+                <button
+                  type="button"
+                  onClick={() => onTranscribeSavedAudio(Math.floor(playheadSec))}
+                  className="cursor-pointer inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white border border-stone-200 text-stone-700 text-[11px] font-medium hover:bg-stone-100 transition"
+                >
+                  From {formatTime(playheadSec)}
+                </button>
+              </Tooltip>
+            )}
+            <Tooltip content="Clip/trim intro or outro from the saved audio file">
               <button
                 type="button"
-                onClick={() => onTranscribeSavedAudio(Math.floor(playheadSec))}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white border border-stone-200 text-stone-700 text-[11px] font-medium hover:bg-stone-100 transition"
-                title="Start diarizing and mapping from the current audio playhead position"
+                onClick={() => {
+                  if (!showTrimPanel && playheadSec > 0) {
+                    setTrimStartInput(formatTime(playheadSec));
+                  }
+                  setTrimClearMap(session.turns.length > 0);
+                  setShowTrimPanel((v) => !v);
+                }}
+                className={`cursor-pointer inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-medium transition ${
+                  showTrimPanel
+                    ? "bg-stone-900 text-white border-stone-900"
+                    : "bg-white border-stone-200 text-stone-700 hover:bg-stone-100"
+                }`}
               >
-                From {formatTime(playheadSec)}
+                <Scissors className="w-3 h-3" />
+                Trim
               </button>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                if (!showTrimPanel && playheadSec > 0) {
-                  setTrimStartInput(formatTime(playheadSec));
-                }
-                setTrimClearMap(session.turns.length > 0);
-                setShowTrimPanel((v) => !v);
-              }}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-medium transition ${
-                showTrimPanel
-                  ? "bg-stone-900 text-white border-stone-900"
-                  : "bg-white border-stone-200 text-stone-700 hover:bg-stone-100"
-              }`}
-              title="Clip/trim intro or outro from the saved audio file"
-            >
-              <Scissors className="w-3 h-3" />
-              Trim
-            </button>
+            </Tooltip>
           </div>
         )}
       </div>
@@ -140,7 +143,7 @@ export function SessionAudioControls({
                 <button
                   type="button"
                   onClick={() => setTrimStartInput(formatTime(playheadSec))}
-                  className="text-blue-600 hover:underline font-medium"
+                  className="cursor-pointer text-blue-600 hover:underline font-medium"
                 >
                   Use {formatTime(playheadSec)}
                 </button>
@@ -158,7 +161,7 @@ export function SessionAudioControls({
                 <button
                   type="button"
                   onClick={() => setTrimEndInput(formatTime(playheadSec))}
-                  className="text-blue-600 hover:underline font-medium"
+                  className="cursor-pointer text-blue-600 hover:underline font-medium"
                 >
                   Use {formatTime(playheadSec)}
                 </button>
@@ -186,14 +189,14 @@ export function SessionAudioControls({
             <button
               type="button"
               onClick={() => setShowTrimPanel(false)}
-              className="px-2 py-1 rounded-lg text-stone-500 hover:bg-stone-100"
+              className="cursor-pointer px-2 py-1 rounded-lg text-stone-500 hover:bg-stone-100"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={trimming}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-stone-900 text-white font-semibold hover:bg-stone-800 disabled:opacity-50"
+              className="cursor-pointer disabled:cursor-not-allowed inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-stone-900 text-white font-semibold hover:bg-stone-800 disabled:opacity-50"
             >
               <Scissors className="w-3 h-3" />
               {trimming ? "Trimming…" : "Trim Audio"}

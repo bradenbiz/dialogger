@@ -6,9 +6,8 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { defineHandler, defineRouteMeta } from "nitro";
-import type { CancelledResponse, TranscribeFileResponse } from "../../../../../shared/schemas/contracts";
 import { encodePlayableMp3 } from "../../../../lib/youtube";
-import { fail, getSessionParam, readFormData } from "../../../../lib/http";
+import { fail, getSessionParam, readFormData, startInBackground } from "../../../../lib/http";
 import {
   finishTranscribeJob,
   isCurrentJob,
@@ -29,7 +28,7 @@ defineRouteMeta({
       "Transcription"
     ],
     "summary": "Upload an audio/video file to transcribe, diarize, and map (replaces the session's audio)",
-    "description": "Runs offline Parakeet TDT ASR plus Nemotron 3 diarization. Progress streams on the session's SSE events. Returns `CancelledResponse` if the job is stopped or replaced.",
+    "description": "Runs offline Parakeet TDT ASR plus Nemotron 3 diarization. Progress streams on the session's SSE events. Responds 202 once the upload is saved; the job ends with `speech.status` `idle` or `error`.",
     "requestBody": {
       "required": true,
       "content": {
@@ -67,19 +66,12 @@ defineRouteMeta({
       }
     },
     "responses": {
-      "200": {
-        "description": "OK",
+      "202": {
+        "description": "Job started; follow it on GET /api/sessions/{id}/events",
         "content": {
           "application/json": {
             "schema": {
-              "oneOf": [
-                {
-                  "$ref": "#/components/schemas/TranscribeFileResponse"
-                },
-                {
-                  "$ref": "#/components/schemas/CancelledResponse"
-                }
-              ]
+              "$ref": "#/components/schemas/JobStartedResponse"
             }
           }
         }
@@ -116,16 +108,6 @@ defineRouteMeta({
       },
       "404": {
         "description": "Session not found",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/ErrorResponse"
-            }
-          }
-        }
-      },
-      "500": {
-        "description": "Server error",
         "content": {
           "application/json": {
             "schema": {
@@ -188,114 +170,117 @@ export default defineHandler(async (event) => {
     `${session.id}.staging-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.mp3`
   );
 
-  try {
-    const seeds = voiceBank.getSeeds(session.speakers.map((s) => s.name));
-    const result = await speechEngine.transcribeAndDiarizeFile(
-      uploadedFile.path,
-      {
-        asrModel,
-        diarizationModel,
-        seeds,
-        signal: abortController.signal,
+  return startInBackground(async () => {
+    try {
+      // Save the audio FIRST (mirroring the YouTube flow) so the audio panel
+      // appears immediately and survives a transcription failure. Encode a
+      // seekable MP3 to a unique staging path BEFORE modifying session state
+      // or existing audio (R3 S1). Propagate failures so we never
+      // clear/replace transcript while leaving old audio behind.
+      const audioFilename = `${session.id}.mp3`;
+      const audioOut = path.join(sessionStore.getAudioDir(), audioFilename);
+      const playableDur = await encodePlayableMp3(
+        uploadedFile.path,
+        stagingMp3,
+        abortController.signal
+      );
+
+      if (!isCurrentJob(session.id, abortController)) {
+        return;
       }
-    );
 
-    if (!isCurrentJob(session.id, abortController)) {
-      return { cancelled: true } satisfies CancelledResponse;
-    }
-
-    // Encode seekable MP3 to a unique staging path BEFORE modifying session state or existing audio (R3 S1).
-    // Propagate failures so we never clear/replace transcript while leaving old audio behind.
-    const audioFilename = `${session.id}.mp3`;
-    const audioOut = path.join(sessionStore.getAudioDir(), audioFilename);
-    const playableDur = await encodePlayableMp3(
-      uploadedFile.path,
-      stagingMp3,
-      abortController.signal
-    );
-
-    if (!isCurrentJob(session.id, abortController)) {
-      return { cancelled: true } satisfies CancelledResponse;
-    }
-
-    if (!fs.existsSync(stagingMp3)) {
-      throw new Error("Failed to stage playable MP3 audio");
-    }
-
-    // Rename staged audio FIRST; only after rename succeeds reset and publish new session state (R3 S1)
-    fs.renameSync(stagingMp3, audioOut);
-    if (session.turns.length > 0 || session.audio) {
-      sessionStore.clearForFreshRun(session.id, true);
-    }
-    sessionStore.setSessionAudio(session.id, {
-      filename: audioFilename,
-      mimeType: "audio/mpeg",
-      durationSec: playableDur || result.duration,
-      sourceTitle: uploadedFile.originalname || "Uploaded Audio",
-    });
-
-    const uploadWindowCtx = createDiarizationWindowContext(result.slotNames);
-    const added = sessionStore.appendTurns(
-      session.id,
-      result.turns.map((t) => ({
-        speakerChannel: t.speakerChannel,
-        speakerName: t.speakerName,
-        text: t.text,
-        startSec: t.startSec,
-        endSec: t.endSec,
-        overlap: t.overlap,
-        overlapWith: t.overlapWithChannels.map((c) => `speaker_${c}`),
-        words: t.words,
-        source: "file" as const,
-      })),
-      uploadWindowCtx
-    );
-    result.turns.forEach((t, idx) => {
-      if (t.speakerName && added[idx]) {
-        sessionStore.markSpeakerVoiceEnrolled(
-          session.id,
-          added[idx].speakerId,
-          true
-        );
+      if (!fs.existsSync(stagingMp3)) {
+        throw new Error("Failed to stage playable MP3 audio");
       }
-    });
 
-    if (isCurrentJob(session.id, abortController)) {
-      sessionStore.broadcast(session.id, {
-        type: "speech.status",
-        state: "idle",
+      // Rename staged audio FIRST; only after rename succeeds reset and publish new session state (R3 S1)
+      const preferredSpeakerNames = session.speakers.map((s) => s.name);
+      fs.renameSync(stagingMp3, audioOut);
+      if (session.turns.length > 0 || session.audio) {
+        sessionStore.clearForFreshRun(session.id, true);
+      }
+      sessionStore.setSessionAudio(session.id, {
+        filename: audioFilename,
+        mimeType: "audio/mpeg",
+        durationSec: playableDur,
+        sourceTitle: uploadedFile.originalname || "Uploaded Audio",
       });
-    }
 
-    if (autoMap && added.length > 0 && isCurrentJob(session.id, abortController)) {
-      await mapAddedTurnsInChunks(session.id, abortController, added.map((t) => t.id));
-    }
+      const seeds = voiceBank.getSeeds(preferredSpeakerNames);
+      const result = await speechEngine.transcribeAndDiarizeFile(
+        uploadedFile.path,
+        {
+          asrModel,
+          diarizationModel,
+          seeds,
+          signal: abortController.signal,
+        }
+      );
 
-    return {
-      asrModel: result.asrModel,
-      diarizationModel: result.diarizationModel,
-      duration: result.duration,
-      text: result.text,
-      turnsAdded: added.length,
-      turns: added,
-      session: sessionStore.getSession(session.id) ?? session,
-    } satisfies TranscribeFileResponse;
-  } catch (err) {
-    if (abortController.signal.aborted) {
-      return { cancelled: true } satisfies CancelledResponse;
+      if (!isCurrentJob(session.id, abortController)) {
+        return;
+      }
+
+      if (!playableDur && result.duration > 0) {
+        sessionStore.setSessionAudio(session.id, {
+          filename: audioFilename,
+          mimeType: "audio/mpeg",
+          durationSec: result.duration,
+          sourceTitle: uploadedFile.originalname || "Uploaded Audio",
+        });
+      }
+
+      const uploadWindowCtx = createDiarizationWindowContext(result.slotNames);
+      const added = sessionStore.appendTurns(
+        session.id,
+        result.turns.map((t) => ({
+          speakerChannel: t.speakerChannel,
+          speakerName: t.speakerName,
+          text: t.text,
+          startSec: t.startSec,
+          endSec: t.endSec,
+          overlap: t.overlap,
+          overlapWith: t.overlapWithChannels.map((c) => `speaker_${c}`),
+          words: t.words,
+          source: "file" as const,
+        })),
+        uploadWindowCtx
+      );
+      result.turns.forEach((t, idx) => {
+        if (t.speakerName && added[idx]) {
+          sessionStore.markSpeakerVoiceEnrolled(
+            session.id,
+            added[idx].speakerId,
+            true
+          );
+        }
+      });
+
+      if (isCurrentJob(session.id, abortController)) {
+        sessionStore.broadcast(session.id, {
+          type: "speech.status",
+          state: "idle",
+        });
+      }
+
+      if (autoMap && added.length > 0 && isCurrentJob(session.id, abortController)) {
+        await mapAddedTurnsInChunks(session.id, abortController, added.map((t) => t.id));
+      }
+    } catch (err) {
+      if (abortController.signal.aborted) return;
+      reportJobError(session.id, abortController, err);
+    } finally {
+      finishTranscribeJob(session.id, abortController);
+      try {
+        if (fs.existsSync(stagingMp3)) fs.unlinkSync(stagingMp3);
+      } catch {
+        // ignore
+      }
+      try {
+        fs.unlinkSync(uploadedFile.path);
+      } catch {
+        // ignore
+      }
     }
-    return fail(500, reportJobError(session.id, abortController, err));
-  } finally {
-    finishTranscribeJob(session.id, abortController);
-    try {
-      if (fs.existsSync(stagingMp3)) fs.unlinkSync(stagingMp3);
-    } catch {
-      // ignore
-    }
-    try {
-      fs.unlinkSync(uploadedFile.path);
-    } catch {
-      // ignore
-    }
-  }
+  });
 });

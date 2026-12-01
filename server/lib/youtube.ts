@@ -5,6 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import type { YouTubeMetadata } from "../../shared/schemas/contracts";
+import { isValidYouTubeUrl } from "../../shared/youtube-url";
+
+export { isValidYouTubeUrl };
 
 const execFileAsync = promisify(execFile);
 
@@ -12,8 +15,6 @@ const execFileAsync = promisify(execFile);
 // Deno by default. Point it at the Node binary already running this server.
 const YT_DLP_JS_RUNTIME_ARGS = ["--js-runtimes", `node:${process.execPath}`];
 
-const YT_URL_RE =
-  /^https?:\/\/(?:www\.|m\.|music\.)?(?:youtube\.com\/(?:watch\?|shorts\/|live\/|embed\/)|youtu\.be\/)/i;
 
 export type { YouTubeMetadata };
 
@@ -25,9 +26,6 @@ export interface DownloadedYouTubeAudio {
   cleanup: () => void;
 }
 
-export function isValidYouTubeUrl(url: string): boolean {
-  return YT_URL_RE.test(url.trim());
-}
 
 export async function hasYtDlp(): Promise<boolean> {
   try {

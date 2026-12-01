@@ -1,10 +1,13 @@
 import { Suspense, useEffect, useRef, useState } from "react";
+import { Menu } from "@/components/ui/Menu";
+import { Tooltip } from "@/components/ui/Tooltip";
 import AudioLines from "lucide-react/icons/audio-lines";
 import Check from "lucide-react/icons/check";
 import ChevronDown from "lucide-react/icons/chevron-down";
 import Edit3 from "lucide-react/icons/pen-line";
 import ExternalLink from "lucide-react/icons/external-link";
 import Layers from "lucide-react/icons/layers";
+import Loader2 from "lucide-react/icons/loader-circle";
 import Send from "lucide-react/icons/send";
 import Sparkles from "lucide-react/icons/sparkles";
 import UploadCloud from "lucide-react/icons/cloud-upload";
@@ -80,6 +83,9 @@ interface TranscriptPanelProps {
   activeSpeakerFilter: string | null;
   mapperBusy: boolean;
   isTranscribing: boolean;
+  speechMessage?: string;
+  speechProgress?: number;
+  speechElapsedSec?: number;
   onAudioTimeUpdate: (sec: number, playing: boolean) => void;
   onTranscribeSavedAudio: (startSec: number) => void;
   onTrimAudio: (params: {
@@ -110,6 +116,9 @@ export function TranscriptPanel({
   activeSpeakerFilter,
   mapperBusy,
   isTranscribing,
+  speechMessage,
+  speechProgress,
+  speechElapsedSec,
   onAudioTimeUpdate,
   onTranscribeSavedAudio,
   onTrimAudio,
@@ -129,7 +138,6 @@ export function TranscriptPanel({
   const [manualText, setManualText] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [dragOver, setDragOver] = useState(false);
-  const [speakerMenuTurnId, setSpeakerMenuTurnId] = useState<string | null>(null);
 
   const listEndRef = useRef<HTMLDivElement>(null);
   const turnRefs = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -222,18 +230,19 @@ export function TranscriptPanel({
           </span>
         </div>
 
-        <label
-          className="inline-flex items-center gap-1.5 text-[11px] font-medium text-stone-600 cursor-pointer select-none"
-          title="Automatically map new diarized turns onto the Conklin Dialogue Map"
-        >
-          <input
-            type="checkbox"
-            checked={session.autoMap}
-            onChange={(e) => onToggleAutoMap(e.target.checked)}
-            className="rounded border-stone-300 text-blue-600 focus:ring-blue-500"
-          />
-          Auto-map
-        </label>
+        <Tooltip content="Automatically map new diarized turns onto the Conklin Dialogue Map">
+          <label
+            className="inline-flex items-center gap-1.5 text-[11px] font-medium text-stone-600 cursor-pointer select-none"
+          >
+            <input
+              type="checkbox"
+              checked={session.autoMap}
+              onChange={(e) => onToggleAutoMap(e.target.checked)}
+              className="rounded border-stone-300 text-blue-600 focus:ring-blue-500"
+            />
+            Auto-map
+          </label>
+        </Tooltip>
       </div>
 
       {/* Attached Audio Player (Synced with Diarized Transcript & Map!) */}
@@ -323,7 +332,7 @@ export function TranscriptPanel({
                       }}
                       className="text-xs w-24 outline-none text-stone-800"
                     />
-                    <button type="submit" className="text-blue-600 p-0.5">
+                    <button type="submit" className="cursor-pointer text-blue-600 p-0.5">
                       <Check className="w-3 h-3" />
                     </button>
                   </form>
@@ -333,45 +342,52 @@ export function TranscriptPanel({
               return (
                 <div
                   key={spk.id}
-                  className={`group inline-flex items-center gap-1.5 pl-2 pr-1.5 py-0.5 rounded-full text-xs border transition cursor-pointer ${
+                  className={`group inline-flex items-center gap-1.5 pl-2 pr-1.5 py-0.5 rounded-full text-xs border transition ${
                     isFiltered
                       ? "bg-stone-900 text-white border-stone-900"
                       : "bg-white text-stone-700 border-stone-200 hover:border-stone-300"
                   }`}
-                  onClick={() =>
-                    onFilterSpeaker(isFiltered ? null : spk.id)
-                  }
-                  title="Click to spotlight speaker on map · Click pencil to rename"
                 >
-                  <span
-                    className="w-2 h-2 rounded-full shrink-0"
-                    style={{ backgroundColor: spk.color }}
-                  />
-                  <span className="font-medium max-w-[110px] truncate">
-                    {spk.name}
-                  </span>
-                  {spk.voiceEnrolled && (
-                    <span
-                      className="text-[9px] font-semibold px-1 rounded bg-emerald-100 text-emerald-800"
-                      title="Voice seed enrolled for Nemotron 3 Diarization — helps recognize this speaker in future windows & recordings"
+                  <Tooltip content="Click to spotlight speaker on map">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onFilterSpeaker(isFiltered ? null : spk.id)
+                      }
+                      className="cursor-pointer inline-flex items-center gap-1.5 min-w-0"
                     >
-                      enrolled
-                    </span>
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: spk.color }}
+                      />
+                      <span className="font-medium max-w-[110px] truncate">
+                        {spk.name}
+                      </span>
+                    </button>
+                  </Tooltip>
+                  {spk.voiceEnrolled && (
+                    <Tooltip content="Voice seed enrolled for Nemotron 3 Diarization — helps recognize this speaker in future windows & recordings">
+                      <span
+                        className="text-[9px] font-semibold px-1 rounded bg-emerald-100 text-emerald-800"
+                      >
+                        enrolled
+                      </span>
+                    </Tooltip>
                   )}
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setSpeakerDraft(spk.name);
-                      setEditingSpeakerId(spk.id);
-                    }}
-                    className={`p-0.5 rounded-full opacity-50 group-hover:opacity-100 ${
-                      isFiltered ? "hover:bg-white/20" : "hover:bg-stone-100"
-                    }`}
-                    title="Rename speaker"
-                  >
-                    <Edit3 className="w-2.5 h-2.5" />
-                  </button>
+                  <Tooltip content="Rename speaker" label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSpeakerDraft(spk.name);
+                        setEditingSpeakerId(spk.id);
+                      }}
+                      className={`cursor-pointer p-0.5 rounded-full opacity-50 group-hover:opacity-100 ${
+                        isFiltered ? "hover:bg-white/20" : "hover:bg-stone-100"
+                      }`}
+                    >
+                      <Edit3 className="w-2.5 h-2.5" />
+                    </button>
+                  </Tooltip>
                 </div>
               );
             })}
@@ -389,7 +405,7 @@ export function TranscriptPanel({
             type="button"
             disabled={mapperBusy}
             onClick={onAnalyzeUnmapped}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-50"
+            className="cursor-pointer disabled:cursor-not-allowed inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-50"
           >
             <Sparkles className="w-3 h-3" />
             {mapperBusy ? "Mapping…" : "Map Now"}
@@ -437,38 +453,43 @@ export function TranscriptPanel({
               >
                 <div className="flex items-center justify-between gap-2 mb-1">
                   <div className="relative flex items-center gap-1.5 min-w-0">
-                    <button
-                      type="button"
-                      {...preloadSpeakerMenu}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setSpeakerMenuTurnId((prev) =>
-                          prev === turn.id ? null : turn.id
-                        );
-                      }}
-                      title="Click to reassign this turn to a specific speaker"
-                      className="inline-flex items-center gap-1.5 px-1.5 py-0.5 -ml-1.5 rounded-md hover:bg-stone-100 transition min-w-0"
+                    <Menu
+                      offsetTop={28}
+                      className="w-56 bg-white border border-stone-200 rounded-xl shadow-lg py-1.5"
+                      trigger={(menuTrigger) => (
+                        <Tooltip content="Click to reassign this turn to a specific speaker">
+                          <button
+                            type="button"
+                            {...menuTrigger}
+                            {...preloadSpeakerMenu}
+                            // Keep the click from also selecting this turn
+                            onClick={(e) => e.stopPropagation()}
+                            className="cursor-pointer inline-flex items-center gap-1.5 px-1.5 py-0.5 -ml-1.5 rounded-md hover:bg-stone-100 transition min-w-0"
+                          >
+                            <span
+                              className="w-2.5 h-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: spk?.color || "#64748B" }}
+                            />
+                            <span className="text-xs font-semibold text-stone-800 truncate">
+                              {spk?.name || turn.speakerId}
+                            </span>
+                            <ChevronDown className="w-3 h-3 text-stone-400 shrink-0" />
+                          </button>
+                        </Tooltip>
+                      )}
                     >
-                      <span
-                        className="w-2.5 h-2.5 rounded-full shrink-0"
-                        style={{ backgroundColor: spk?.color || "#64748B" }}
-                      />
-                      <span className="text-xs font-semibold text-stone-800 truncate">
-                        {spk?.name || turn.speakerId}
-                      </span>
-                      <ChevronDown className="w-3 h-3 text-stone-400 shrink-0" />
-                    </button>
-
-                    {speakerMenuTurnId === turn.id && (
-                      <Suspense fallback={null}>
-                        <SpeakerMenu
-                          speakers={session.speakers}
-                          speakerId={turn.speakerId}
-                          onAssign={(patch) => onReassignTurnSpeaker(turn.id, patch)}
-                          onClose={() => setSpeakerMenuTurnId(null)}
-                        />
-                      </Suspense>
-                    )}
+                      {/* The menu body loads on demand (hover or focus on the speaker preloads it) */}
+                      {(close) => (
+                        <Suspense fallback={null}>
+                          <SpeakerMenu
+                            speakers={session.speakers}
+                            speakerId={turn.speakerId}
+                            onAssign={(patch) => onReassignTurnSpeaker(turn.id, patch)}
+                            onClose={close}
+                          />
+                        </Suspense>
+                      )}
+                    </Menu>
 
                     {spk?.role && (
                       <span className="text-[10px] text-stone-400 truncate">
@@ -476,21 +497,23 @@ export function TranscriptPanel({
                       </span>
                     )}
                     {turn.kind === "host_context" && (
-                      <span
-                        className="inline-flex items-center px-1.5 py-0.2 rounded bg-violet-50 text-violet-700 border border-violet-200 text-[10px] font-medium shrink-0"
-                        title="Classified as session-level host/framing context (kept off the IBIS map)"
-                      >
-                        host context
-                      </span>
+                      <Tooltip content="Classified as session-level host/framing context (kept off the IBIS map)">
+                        <span
+                          className="inline-flex items-center px-1.5 py-0.2 rounded bg-violet-50 text-violet-700 border border-violet-200 text-[10px] font-medium shrink-0"
+                        >
+                          host context
+                        </span>
+                      </Tooltip>
                     )}
                     {turn.overlap && (
-                      <span
-                        className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-medium shrink-0"
-                        title="Overlapping speech detected by Nemotron 3 Diarization"
-                      >
-                        <Layers className="w-2.5 h-2.5" />
-                        overlap
-                      </span>
+                      <Tooltip content="Overlapping speech detected by Nemotron 3 Diarization">
+                        <span
+                          className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-medium shrink-0"
+                        >
+                          <Layers className="w-2.5 h-2.5" />
+                          overlap
+                        </span>
+                      </Tooltip>
                     )}
                   </div>
                   <span className="text-[10px] font-mono-code text-stone-400 shrink-0">
@@ -519,6 +542,39 @@ export function TranscriptPanel({
           })
         )}
 
+        {/* Active Transcription / Diarization Progress Card */}
+        {isTranscribing && !partialText && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="rounded-xl p-3 border border-blue-200/90 bg-blue-50/60 space-y-2"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start gap-2 min-w-0">
+                <Loader2 className="w-3.5 h-3.5 text-blue-600 animate-spin shrink-0 mt-0.5" />
+                <span className="text-xs font-medium text-blue-950 leading-snug">
+                  {speechMessage || "Processing audio…"}
+                </span>
+              </div>
+              <span className="text-[11px] font-mono-code text-blue-700 tabular-nums shrink-0">
+                {speechProgress !== undefined
+                  ? `${Math.round(speechProgress * 100)}%`
+                  : formatTime(speechElapsedSec ?? 0)}
+              </span>
+            </div>
+            <div className="h-1.5 w-full rounded-full bg-blue-100 overflow-hidden">
+              {speechProgress !== undefined ? (
+                <div
+                  className="h-full rounded-full bg-blue-600 transition-[width] duration-300"
+                  style={{ width: `${Math.round(speechProgress * 100)}%` }}
+                />
+              ) : (
+                <div className="h-full w-2/5 rounded-full bg-blue-600 animate-progress-indeterminate" />
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Live Partial Streaming Caption */}
         {partialText && (
           <div className="rounded-xl p-2.5 border border-dashed border-blue-300 bg-blue-50/50">
@@ -541,35 +597,37 @@ export function TranscriptPanel({
         className="p-3 border-t border-stone-200/80 bg-stone-50/80 space-y-2"
       >
         <div className="flex items-center gap-1.5">
-          <select
-            value={manualSpeaker}
-            onChange={(e) => setManualSpeaker(Number(e.target.value))}
-            className="text-xs font-medium bg-white border border-stone-200 rounded-lg px-2 py-1.5 text-stone-700 outline-none focus:border-blue-400"
-            title="Select speaker channel"
-          >
-            {[1, 2, 3, 4, 5, 6, 7, 8].map((ch) => {
-              const found = session.speakers.find((s) => s.channel === ch);
-              return (
-                <option key={ch} value={ch}>
-                  {found ? found.name : `Speaker ${ch}`}
-                </option>
-              );
-            })}
-          </select>
+          <Tooltip content="Select speaker channel" label>
+            <select
+              value={manualSpeaker}
+              onChange={(e) => setManualSpeaker(Number(e.target.value))}
+              className="text-xs font-medium bg-white border border-stone-200 rounded-lg px-2 py-1.5 text-stone-700 outline-none focus:border-blue-400"
+            >
+              {[1, 2, 3, 4, 5, 6, 7, 8].map((ch) => {
+                const found = session.speakers.find((s) => s.channel === ch);
+                return (
+                  <option key={ch} value={ch}>
+                    {found ? found.name : `Speaker ${ch}`}
+                  </option>
+                );
+              })}
+            </select>
+          </Tooltip>
           <input
             value={manualText}
             onChange={(e) => setManualText(e.target.value)}
             placeholder="Type a spoken turn to map live…"
             className="flex-1 text-xs bg-white border border-stone-200 rounded-lg px-2.5 py-1.5 text-stone-800 placeholder:text-stone-400 outline-none focus:border-blue-400"
           />
-          <button
-            type="submit"
-            disabled={!manualText.trim() || submitting}
-            className="p-1.5 rounded-lg bg-stone-900 text-white hover:bg-stone-800 disabled:opacity-40 transition"
-            title="Add turn and map"
-          >
-            <Send className="w-3.5 h-3.5" />
-          </button>
+          <Tooltip content="Add turn and map" label>
+            <button
+              type="submit"
+              disabled={!manualText.trim() || submitting}
+              className="cursor-pointer disabled:cursor-not-allowed p-1.5 rounded-lg bg-stone-900 text-white hover:bg-stone-800 disabled:opacity-40 transition"
+            >
+              <Send className="w-3.5 h-3.5" />
+            </button>
+          </Tooltip>
         </div>
       </form>
     </aside>

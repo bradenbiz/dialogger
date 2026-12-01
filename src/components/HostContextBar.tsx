@@ -9,6 +9,7 @@ import type {
   HostContextItem,
   Speaker,
 } from "@shared/schemas/models";
+import { Tooltip } from "@/components/ui/Tooltip";
 
 interface HostContextBarProps {
   /** Undefined while the session loads: shows the empty bar with "Add Context" disabled. */
@@ -107,7 +108,7 @@ export function HostContextBar({
         <button
           type="button"
           onClick={() => setCollapsed((v) => !v)}
-          className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-violet-900 hover:text-violet-700"
+          className="cursor-pointer inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-violet-900 hover:text-violet-700"
         >
           {collapsed ? (
             <ChevronRight className="w-3.5 h-3.5" />
@@ -127,7 +128,7 @@ export function HostContextBar({
             setCollapsed(false);
             setAdding((v) => !v);
           }}
-          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-violet-200 text-[11px] font-medium text-violet-800 hover:bg-violet-50"
+          className="cursor-pointer inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-violet-200 text-[11px] font-medium text-violet-800 hover:bg-violet-50"
         >
           <Plus className="w-3 h-3" /> Add Context
         </button>
@@ -175,17 +176,18 @@ export function HostContextBar({
                         {item.summary}
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onRemoveContext(item.id);
-                      }}
-                      className="opacity-40 group-hover:opacity-100 p-0.5 rounded text-stone-500 hover:text-rose-600 shrink-0"
-                      title="Remove context item"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
+                    <Tooltip content="Remove context item" label>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onRemoveContext(item.id);
+                        }}
+                        className="cursor-pointer opacity-40 group-hover:opacity-100 p-0.5 rounded text-stone-500 hover:text-rose-600 shrink-0"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </Tooltip>
                   </div>
                 );
               })}
@@ -226,14 +228,14 @@ export function HostContextBar({
               <button
                 type="submit"
                 disabled={!draft.trim()}
-                className="px-2.5 py-1 rounded-lg bg-violet-700 text-white text-xs font-semibold hover:bg-violet-800 disabled:opacity-40"
+                className="cursor-pointer disabled:cursor-not-allowed px-2.5 py-1 rounded-lg bg-violet-700 text-white text-xs font-semibold hover:bg-violet-800 disabled:opacity-40"
               >
                 Save
               </button>
               <button
                 type="button"
                 onClick={() => setAdding(false)}
-                className="px-2 py-1 rounded-lg text-xs text-stone-500 hover:bg-stone-100"
+                className="cursor-pointer px-2 py-1 rounded-lg text-xs text-stone-500 hover:bg-stone-100"
               >
                 Cancel
               </button>

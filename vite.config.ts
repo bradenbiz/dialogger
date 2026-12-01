@@ -51,15 +51,25 @@ export default defineConfig(({ command }) => {
       }),
     ],
     resolve: {
-      alias: {
-        "@shared": path.resolve(import.meta.dirname, "shared"),
-        "@": path.resolve(import.meta.dirname, "src"),
-        // React 19 has useSyncExternalStore built in; skip SWR's polyfill
-        "use-sync-external-store/shim": path.resolve(
-          import.meta.dirname,
-          "src/lib/use-sync-external-store-shim.ts"
-        ),
-      },
+      alias: [
+        { find: "@shared", replacement: path.resolve(import.meta.dirname, "shared") },
+        { find: "@", replacement: path.resolve(import.meta.dirname, "src") },
+        // React 19 has useSyncExternalStore built in; skip SWR's polyfill. Exact match only:
+        // a string alias is a prefix, and would break `use-sync-external-store/shim/with-selector`
+        {
+          find: /^use-sync-external-store\/shim$/,
+          replacement: path.resolve(import.meta.dirname, "src/lib/use-sync-external-store-shim.ts"),
+        },
+        // TanStack Form's store: an ESM port, so no CommonJS require() of React splits it from
+        // the main chunk (see the module's header)
+        {
+          find: /^use-sync-external-store\/shim\/with-selector$/,
+          replacement: path.resolve(
+            import.meta.dirname,
+            "src/lib/use-sync-external-store-with-selector.ts"
+          ),
+        },
+      ],
     },
     server: {
       host: DEV_HOST,
