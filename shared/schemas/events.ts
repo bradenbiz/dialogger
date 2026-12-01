@@ -9,6 +9,7 @@ import {
   SpeakerSchema,
   TranscriptTurnSchema,
 } from "./models";
+import { MAPPER_MODES, MAPPER_PROVIDERS } from "../mapper-options";
 import { named } from "./registry";
 
 /** Events pushed over `GET /api/sessions/:id/events` (each SSE `data:` line is one of these). */
@@ -50,13 +51,14 @@ export const SessionSSEEventSchema = named(
     }),
     z.object({
       type: z.literal("mapper.status"),
-      status: z.enum(["idle", "analyzing", "error"]),
+      status: z.enum(["idle", "analyzing", "warning", "error"]),
       message: z.string().optional(),
     }),
     z.object({
       type: z.literal("speech.status"),
       state: z.enum(["idle", "listening", "transcribing", "error"]),
       message: z.string().optional(),
+      progress: z.number().min(0).max(1).optional(),
     }),
   ]),
   "One server-sent event on a session's live stream, discriminated by `type`."
@@ -89,14 +91,8 @@ export const SpeechEngineStatusSchema = named(
 
 export type SpeechEngineStatus = z.infer<typeof SpeechEngineStatusSchema>;
 
-export const MapperModeSchema = z.enum(["llm", "heuristic", "agent-only"]);
-export const MapperProviderSchema = z.enum([
-  "claude-cli",
-  "codex-cli",
-  "openai-compatible",
-  "anthropic",
-  "heuristic",
-]);
+export const MapperModeSchema = z.enum(MAPPER_MODES);
+export const MapperProviderSchema = z.enum(MAPPER_PROVIDERS);
 
 export const MapperConfigInfoSchema = named(
   "MapperConfig",

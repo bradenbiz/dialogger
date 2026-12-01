@@ -1,6 +1,6 @@
 import { getRouterParam, readBody, type H3Event } from "nitro/h3";
 import { z } from "zod";
-import type { ErrorResponse } from "../../shared/schemas/contracts";
+import type { ErrorResponse, JobStartedResponse } from "../../shared/schemas/contracts";
 import { sessionStore } from "./store";
 
 /** JSON error response in the shared `ErrorResponse` shape. */
@@ -11,6 +11,16 @@ export function fail(status: number, error: ErrorResponse["error"]): Response {
 /** JSON response with an explicit status code. */
 export function json(status: number, body: unknown): Response {
   return Response.json(body, { status });
+}
+
+/**
+ * Starts a long job without holding the request open, so reverse proxies
+ * (nginx defaults to a 60 s read timeout) can't time it out with a 504.
+ * The job reports progress, results, and errors over the session's SSE events.
+ */
+export function startInBackground(job: () => Promise<void>): Response {
+  void job().catch((err) => console.error("[jobs] background job crashed:", err));
+  return json(202, { started: true } satisfies JobStartedResponse);
 }
 
 /**

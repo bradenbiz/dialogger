@@ -1,0 +1,14 @@
+.git
+node_modules
+.output
+.nitro
+.dialogger-data
+data
+models
+.env
+.env.*
+*.bak
+Dockerfile
+docker-compose.yml
+docker-compose.*.yml
+.dockerignore

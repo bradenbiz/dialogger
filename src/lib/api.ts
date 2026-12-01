@@ -5,6 +5,7 @@ import type {
   DemoStartRequest,
   DemoStartResponse,
   ErrorResponse,
+  JobStartedResponse,
   LoginResponse,
   MapperConfigUpdate,
   SessionInput,
@@ -13,18 +14,14 @@ import type {
   SpeakerResponse,
   SpeechStartRequest,
   StoppedResponse,
-  TranscribeFileResponse,
   TranscribeSavedAudioRequest,
-  TranscribeSavedAudioResponse,
   TrimAudioRequest,
   TurnInput,
   UpdateTurnRequest,
   UpdateTurnResponse,
-  CancelledResponse,
   VoiceDeletedResponse,
   VoiceListResponse,
   YouTubeImportRequest,
-  YouTubeImportResponse,
   YouTubeInspectResponse,
 } from "@shared/schemas/contracts";
 import type {
@@ -48,12 +45,15 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
   if (!res.ok) {
     let msg = `HTTP ${res.status}`;
+    // Read the body exactly once: res.json() consumes the stream, so a
+    // failed parse followed by res.text() throws "response is already read".
+    const text = await res.text();
     try {
-      const body = (await res.json()) as Partial<ErrorResponse>;
+      const body = JSON.parse(text) as Partial<ErrorResponse>;
       if (typeof body.error === "string") msg = body.error;
       else if (body.error) msg = JSON.stringify(body.error);
     } catch {
-      msg = await res.text();
+      if (text) msg = text;
     }
     throw new ApiError(msg, res.status);
   }
@@ -128,7 +128,7 @@ export const api = {
     sessionId: string,
     file: File,
     options?: { asrModel?: string; diarizationModel?: string; autoMap?: boolean }
-  ): Promise<TranscribeFileResponse | CancelledResponse> {
+  ): Promise<JobStartedResponse> {
     const form = new FormData();
     form.append("file", file);
     if (options?.asrModel) form.append("asrModel", options.asrModel);
@@ -148,7 +148,7 @@ export const api = {
   importYouTube(
     sessionId: string,
     params: YouTubeImportRequest
-  ): Promise<YouTubeImportResponse | CancelledResponse> {
+  ): Promise<JobStartedResponse> {
     return req(sessionUrl(sessionId, "/youtube"), json("POST", params));
   },
 
@@ -159,7 +159,7 @@ export const api = {
   transcribeSavedAudio(
     sessionId: string,
     options?: TranscribeSavedAudioRequest
-  ): Promise<TranscribeSavedAudioResponse | CancelledResponse> {
+  ): Promise<JobStartedResponse> {
     return req(sessionUrl(sessionId, "/audio/transcribe"), json("POST", options));
   },
 

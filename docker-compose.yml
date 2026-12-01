@@ -1,0 +1,31 @@
+# Dialogger — one-command deploy.
+#
+# Usage:
+#   cp .env.example .env        # put your DIALOGGER_API_KEY in .env
+#   docker compose up -d --build
+#
+# By default the app binds to 127.0.0.1:4310 on the host (override with
+# DIALOGGER_BIND=0.0.0.0:4310). To run behind a reverse proxy on an external
+# Docker network (such as Nginx Proxy Manager's `nginx-proxy`), drop `ports`
+# in a docker-compose.override.yml and attach the external network instead.
+#
+# Models (nemo-speech GGUF files) live in ./models and persist across
+# rebuilds; session data lives in ./data. Neither is committed.
+services:
+  dialogger:
+    build: .
+    container_name: dialogger
+    restart: unless-stopped
+    ports:
+      - "${DIALOGGER_BIND:-127.0.0.1:4310}:4310"
+    environment:
+      DIALOGGER_HOST: "0.0.0.0"
+      DIALOGGER_PORT: "4310"
+      DIALOGGER_API_KEY: ${DIALOGGER_API_KEY:?DIALOGGER_API_KEY is required — copy .env.example to .env and set it}
+      DIALOGGER_DATA_DIR: /data
+      NITRO_HOST: "0.0.0.0"
+      NITRO_PORT: "4310"
+      NEMO_SPEECH_MODEL_DIR: /models
+    volumes:
+      - ./data:/data
+      - ./models:/models

@@ -31,6 +31,29 @@ export interface DiarizationSegment {
   speaker: number; // 1-based speaker slot
 }
 
+/**
+ * Strips prepended voice-seed offset from raw diarization segments, drops
+ * segments ending within the seed region, clamps start/speaker, and sorts.
+ */
+export function normalizeDiarizationSegments(
+  rawSegments: Array<{ start: number; end: number; speaker: number }> | undefined,
+  seedDurationSec: number
+): DiarizationSegment[] {
+  const segments: DiarizationSegment[] = [];
+  for (const s of rawSegments || []) {
+    const start = Number((s.start - seedDurationSec).toFixed(3));
+    const end = Number((s.end - seedDurationSec).toFixed(3));
+    if (end <= 0.05) continue;
+    segments.push({
+      start: Math.max(0, start),
+      end,
+      speaker: Math.max(1, Math.round(s.speaker)),
+    });
+  }
+  segments.sort((a, b) => a.start - b.start);
+  return segments;
+}
+
 export interface DiarizedTurnDraft {
   speakerChannel: number;
   speakerName?: string;
@@ -337,6 +360,7 @@ class LocalSpeechEngine {
   async ensureStreamingServer(options?: {
     asrModel?: string;
     diarModel?: string;
+    onStatus?: (message: string) => void;
   }): Promise<void> {
     const wantedAsr = options?.asrModel || DEFAULT_STREAMING_ASR;
     const wantedDiar = options?.diarModel || DEFAULT_DIAR_MODEL;
@@ -381,9 +405,12 @@ class LocalSpeechEngine {
           wantedAsr,
           "--diar-model",
           wantedDiar,
+          "--write-timeout",
+          "600",
           "--no-ui",
         ];
 
+        options?.onStatus?.("Starting local speech server…");
         console.log(`[speech] Starting local nemo-speech server: ${NEMO_BIN} ${args.join(" ")}`);
         const child = spawn(NEMO_BIN, args, {
           stdio: ["ignore", "pipe", "pipe"],
@@ -597,6 +624,41 @@ class LocalSpeechEngine {
       voiceBank.buildSeededWav(wavPath, seeds);
 
     try {
+      // Fast path: reuse the warm diarizer already loaded in `nemo-speech serve`
+      // to avoid a cold ~8s model reload on every window.
+      if (diarModel === this.activeDiarModel && (await this.isServerReady())) {
+        try {
+          const wavBuf = await fs.promises.readFile(seededWavPath);
+          const form = new FormData();
+          form.append("file", new Blob([wavBuf], { type: "audio/wav" }), "audio.wav");
+          const timeoutSignal = AbortSignal.timeout(600_000);
+          const fetchSignal = options?.signal
+            ? AbortSignal.any([options.signal, timeoutSignal])
+            : timeoutSignal;
+          const res = await fetch(`${this.serverHttpUrl}/v1/audio/diarizations`, {
+            method: "POST",
+            body: form,
+            signal: fetchSignal,
+          });
+          if (!res.ok) {
+            throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
+          }
+          const parsed = (await res.json()) as {
+            segments?: Array<{ start: number; end: number; speaker: number }>;
+          };
+          if (!Array.isArray(parsed.segments)) {
+            throw new Error("Unexpected /v1/audio/diarizations response (missing segments array)");
+          }
+          return {
+            segments: normalizeDiarizationSegments(parsed.segments, seedDurationSec),
+            slotNames,
+          };
+        } catch (err) {
+          if (options?.signal?.aborted) throw err;
+          console.warn("[speech] Warm server diarization failed, falling back to CLI:", err);
+        }
+      }
+
       const { stdout } = await execFileAsync(
         NEMO_BIN,
         [
@@ -625,20 +687,10 @@ class LocalSpeechEngine {
         segments?: Array<{ start: number; end: number; speaker: number }>;
       };
 
-      const segments: DiarizationSegment[] = [];
-      for (const s of parsed.segments || []) {
-        const start = Number((s.start - seedDurationSec).toFixed(3));
-        const end = Number((s.end - seedDurationSec).toFixed(3));
-        if (end <= 0.05) continue;
-        segments.push({
-          start: Math.max(0, start),
-          end,
-          speaker: Math.max(1, Math.round(s.speaker)),
-        });
-      }
-      segments.sort((a, b) => a.start - b.start);
-
-      return { segments, slotNames };
+      return {
+        segments: normalizeDiarizationSegments(parsed.segments, seedDurationSec),
+        slotNames,
+      };
     } finally {
       cleanup();
     }
@@ -679,7 +731,11 @@ class LocalSpeechEngine {
         : DEFAULT_STREAMING_ASR;
     const diarModel = options.diarizationModel || DEFAULT_DIAR_MODEL;
 
-    await this.ensureStreamingServer({ asrModel, diarModel });
+    await this.ensureStreamingServer({
+      asrModel,
+      diarModel,
+      onStatus: options.onStatus,
+    });
     const { wavPath, cleanup } = await this.convertToWav16kMono(
       inputPath,
       options.signal
@@ -806,6 +862,7 @@ class LocalSpeechEngine {
         // Now stream this super-window through Nemotron 3.5 ASR (super fast with inline diarization off!)
         // and align every word to our globally-consistent Nemotron 3 Diarization segments!
         const useGlobalAlignment = globalSegments.length > 0;
+        options.onProgress?.(winOffsetSec, totalSec);
 
         await new Promise<void>((resolve, reject) => {
           const ws = new WebSocket(this.serverWsUrl);

@@ -53,6 +53,14 @@ export class SessionStore {
   private sessions = new Map<string, DialogueSession>();
   private listeners = new Map<string, Set<Listener>>();
   private generations = new Map<string, number>();
+  private liveSpeechStatus = new Map<
+    string,
+    Extract<SessionSSEEvent, { type: "speech.status" }>
+  >();
+  private liveMapperStatus = new Map<
+    string,
+    Extract<SessionSSEEvent, { type: "mapper.status" }>
+  >();
   private readonly dataDir: string;
   private readonly audioDir: string;
   private readonly storeFile: string;
@@ -119,7 +127,33 @@ export class SessionStore {
     };
   }
 
+  getLiveStatus(sessionId: string): {
+    speech?: Extract<SessionSSEEvent, { type: "speech.status" }>;
+    mapper?: Extract<SessionSSEEvent, { type: "mapper.status" }>;
+  } {
+    return {
+      speech: this.liveSpeechStatus.get(sessionId),
+      mapper: this.liveMapperStatus.get(sessionId),
+    };
+  }
+
   broadcast(sessionId: string, event: SessionSSEEvent): void {
+    // Record active status before checking listeners so background jobs on
+    // unviewed sessions replay their current state when a client reconnects.
+    if (event.type === "speech.status") {
+      if (event.state === "transcribing" || event.state === "listening") {
+        this.liveSpeechStatus.set(sessionId, event);
+      } else {
+        this.liveSpeechStatus.delete(sessionId);
+      }
+    } else if (event.type === "mapper.status") {
+      if (event.status === "analyzing") {
+        this.liveMapperStatus.set(sessionId, event);
+      } else {
+        this.liveMapperStatus.delete(sessionId);
+      }
+    }
+
     const set = this.listeners.get(sessionId);
     if (!set) return;
     for (const listener of set) {
@@ -223,6 +257,8 @@ export class SessionStore {
     if (deleted) {
       this.bumpGeneration(id);
       this.listeners.delete(id);
+      this.liveSpeechStatus.delete(id);
+      this.liveMapperStatus.delete(id);
       if (existing?.audio?.filename) {
         try {
           fs.unlinkSync(path.join(this.audioDir, existing.audio.filename));

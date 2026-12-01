@@ -4,15 +4,26 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type IBISNode, type TranscriptTurn } from "../shared/schemas/models";
 import { computeConklinStats } from "../shared/ibis";
-import { alignWordsToDiarization, wordsToDiarizedTurns } from "../server/lib/speech";
+import {
+  alignWordsToDiarization,
+  normalizeDiarizationSegments,
+  wordsToDiarizedTurns,
+} from "../server/lib/speech";
 import { createDiarizationWindowContext, SessionStore } from "../server/lib/store";
 import { DialogueMapperEngine } from "../server/lib/mapper";
 import { isValidYouTubeUrl, parseDownloadProgress } from "../server/lib/youtube";
 import { AppendTurnsRequestSchema, IBISOpBatchSchema } from "../shared/schemas/contracts";
-import "../shared/schemas/events";
+import { SessionSSEEventSchema } from "../shared/schemas/events";
 import { toOpenApiComponents } from "../shared/schemas/registry";
-import { readFormData } from "../server/lib/http";
+import { readFormData, startInBackground } from "../server/lib/http";
 import { reduceSessionEvent } from "../src/lib/queries";
+import {
+  appendInboxEvent,
+  buildInboxItems,
+  MAX_INBOX_EVENTS,
+  nudgeInboxId,
+  summarizeInbox,
+} from "../src/lib/inbox";
 import type { DialogueSession } from "../shared/schemas/models";
 
 let testDataDir: string;
@@ -211,6 +222,29 @@ describe("SessionStore & Heuristic Conklin Mapper", () => {
     // Only the substantive question should land on the IBIS map — not the sponsor read or format rules
     expect(updated.nodes).toHaveLength(1);
     expect(updated.nodes[0].type).toBe("question");
+    // Host-context and sponsor-read turns must be marked mapped so later passes don't duplicate them
+    expect(updated.turns.every((t) => t.mapped)).toBe(true);
+  });
+
+  it("maps short confirmations as pro and leaves unplaceable turns unmapped", () => {
+    const store = createIsolatedStore();
+    const mapper = new DialogueMapperEngine();
+    const session = store.createSession({ title: "Confirmation & Unplaceable Test" });
+
+    const turns = store.appendTurns(session.id, [
+      { speakerChannel: 1, text: "We should ship the Docker container first.", source: "manual" },
+      { speakerChannel: 2, text: "Yeah.", source: "manual" },
+      { speakerChannel: 3, text: "Hm.", source: "manual" },
+    ]);
+
+    const batch = mapper.runHeuristicMapper(session, turns);
+    store.applyMapOps(session.id, batch);
+
+    const updated = store.getSession(session.id)!;
+    expect(updated.nodes.some((n) => n.type === "pro" && n.turnIds.includes(turns[1].id))).toBe(true);
+    expect(updated.turns.find((t) => t.id === turns[0].id)?.mapped).toBe(true);
+    expect(updated.turns.find((t) => t.id === turns[1].id)?.mapped).toBe(true);
+    expect(updated.turns.find((t) => t.id === turns[2].id)?.mapped).toBe(false);
   });
 
   it("resolves reordered voice-seed slots to stable speaker IDs without renaming existing speakers (S4)", () => {
@@ -667,6 +701,35 @@ describe("readFormData upload cap", () => {
   });
 });
 
+describe("startInBackground", () => {
+  it("answers 202 before the job finishes, so proxies can't time it out", async () => {
+    let finish!: () => void;
+    let finished = false;
+    const res = startInBackground(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = () => {
+            finished = true;
+            resolve();
+          };
+        })
+    );
+    expect(res.status).toBe(202);
+    expect(await res.json()).toEqual({ started: true });
+    expect(finished).toBe(false);
+    finish();
+    expect(finished).toBe(true);
+  });
+
+  it("contains a job that throws instead of leaving an unhandled rejection", async () => {
+    const res = startInBackground(async () => {
+      throw new Error("boom");
+    });
+    expect(res.status).toBe(202);
+    await new Promise((r) => setTimeout(r, 0));
+  });
+});
+
 describe("reduceSessionEvent (query cache updates from SSE)", () => {
   const base: DialogueSession = {
     id: "s1",
@@ -711,5 +774,268 @@ describe("reduceSessionEvent (query cache updates from SSE)", () => {
     });
     expect(next.speakers.map((s) => s.channel)).toEqual([1, 2]);
     expect(reduceSessionEvent(base, { type: "speech.status", state: "idle" })).toBe(base);
+    expect(
+      reduceSessionEvent(base, {
+        type: "mapper.status",
+        status: "warning",
+        message: "Mapped with the built-in heuristic instead.",
+      })
+    ).toBe(base);
+  });
+});
+
+describe("inbox helpers", () => {
+  it("prepends events, deduplicates identical severity+message, and enforces the cap", () => {
+    let events = appendInboxEvent([], {
+      severity: "error",
+      source: "Speech",
+      message: "  Connection failed  ",
+    }, 1000);
+    expect(events).toHaveLength(1);
+    expect(events[0].message).toBe("Connection failed");
+    expect(events[0].unread).toBe(true);
+
+    // Mark read, add a second event, then re-send the first error (e.g. WS + SSE duplicate)
+    events = [{ ...events[0], unread: false }];
+    events = appendInboxEvent(events, {
+      severity: "warning",
+      source: "Mapper",
+      message: "Fell back to heuristic.",
+    }, 2000);
+    events = appendInboxEvent(events, {
+      severity: "error",
+      source: "Speech",
+      message: "Connection failed",
+    }, 3000);
+
+    expect(events).toHaveLength(2);
+    expect(events[0].message).toBe("Connection failed");
+    expect(events[0].timestamp).toBe(3000);
+    expect(events[0].unread).toBe(true);
+    expect(events[1].message).toBe("Fell back to heuristic.");
+
+    // Ignores blank messages
+    expect(
+      appendInboxEvent(events, { severity: "info", source: "Speech", message: "   " }, 4000)
+    ).toBe(events);
+
+    // Caps at MAX_INBOX_EVENTS
+    let many = events;
+    for (let i = 0; i < MAX_INBOX_EVENTS + 10; i++) {
+      many = appendInboxEvent(
+        many,
+        { severity: "info", source: "Speech", message: `Event ${i}` },
+        5000 + i
+      );
+    }
+    expect(many).toHaveLength(MAX_INBOX_EVENTS);
+    expect(many[0].message).toBe(`Event ${MAX_INBOX_EVENTS + 9}`);
+  });
+
+  it("merges events with live Conklin nudges, respecting seen, dismissed, and session scope", () => {
+    const events = appendInboxEvent(
+      [],
+      { severity: "error", source: "Audio", message: "Upload failed" },
+      1000
+    );
+    const nudges = [
+      { id: "open-questions", severity: "info" as const, message: "3 open questions", nodeIds: ["q1"] },
+      { id: "missing-cons", severity: "attention" as const, message: "No cons yet" },
+      { id: "unbacked-ideas", severity: "info" as const, message: "2 unbacked ideas", nodeIds: ["i1"] },
+    ];
+    const seen = new Set([nudgeInboxId("s1", "open-questions")]);
+    const dismissed = new Set([nudgeInboxId("s1", "unbacked-ideas")]);
+
+    const items = buildInboxItems(events, "s1", nudges, seen, dismissed);
+    expect(items.map((i) => ({ id: i.id, severity: i.severity, unread: i.unread, live: i.live }))).toEqual([
+      { id: events[0].id, severity: "error", unread: true, live: undefined },
+      { id: "nudge:s1:missing-cons", severity: "warning", unread: true, live: true },
+      { id: "nudge:s1:open-questions", severity: "info", unread: false, live: true },
+    ]);
+
+    // Different session does not inherit s1's seen/dismissed sets
+    const otherSessionItems = buildInboxItems([], "s2", nudges, seen, dismissed);
+    expect(otherSessionItems).toHaveLength(3);
+    expect(otherSessionItems.every((i) => i.unread)).toBe(true);
+  });
+
+  it("summarizes counts, unread count, and highestUnreadSeverity precedence", () => {
+    const infoUnread = { id: "1", severity: "info" as const, source: "Facilitation", message: "a", unread: true };
+    const warnUnread = { id: "2", severity: "warning" as const, source: "Mapper", message: "b", unread: true };
+    const errRead = { id: "3", severity: "error" as const, source: "Speech", message: "c", unread: false };
+    const errUnread = { id: "4", severity: "error" as const, source: "Speech", message: "d", unread: true };
+
+    expect(summarizeInbox([])).toEqual({
+      total: 0,
+      unread: 0,
+      counts: { error: 0, warning: 0, info: 0 },
+      highestUnreadSeverity: null,
+    });
+
+    expect(summarizeInbox([errRead, infoUnread])).toEqual({
+      total: 2,
+      unread: 1,
+      counts: { error: 1, warning: 0, info: 1 },
+      highestUnreadSeverity: "info",
+    });
+
+    expect(summarizeInbox([errRead, infoUnread, warnUnread])).toEqual({
+      total: 3,
+      unread: 2,
+      counts: { error: 1, warning: 1, info: 1 },
+      highestUnreadSeverity: "warning",
+    });
+
+    expect(summarizeInbox([infoUnread, warnUnread, errUnread])).toEqual({
+      total: 3,
+      unread: 3,
+      counts: { error: 1, warning: 1, info: 1 },
+      highestUnreadSeverity: "error",
+    });
+  });
+});
+
+describe("normalizeDiarizationSegments", () => {
+  it("strips voice seed offset, filters seed-only segments, clamps values, and sorts", () => {
+    const result = normalizeDiarizationSegments(
+      [
+        { start: 0.2, end: 4.0, speaker: 1 }, // entirely in 5s seed region -> dropped
+        { start: 10.5, end: 14.2, speaker: 2 },
+        { start: 4.7, end: 7.3, speaker: 0 }, // starts in seed, ends after -> clamped start=0, speaker=1
+      ],
+      5.0
+    );
+
+    expect(result).toEqual([
+      { start: 0, end: 2.3, speaker: 1 },
+      { start: 5.5, end: 9.2, speaker: 2 },
+    ]);
+  });
+
+  it("handles undefined input cleanly", () => {
+    expect(normalizeDiarizationSegments(undefined, 0)).toEqual([]);
+  });
+});
+
+describe("SessionSSEEventSchema speech.status progress", () => {
+  it("accepts optional 0..1 progress and rejects out-of-range values", () => {
+    expect(
+      SessionSSEEventSchema.safeParse({
+        type: "speech.status",
+        state: "transcribing",
+        message: "Global Nemotron 3 Diarization 0:00–2:00…",
+      }).success
+    ).toBe(true);
+
+    expect(
+      SessionSSEEventSchema.safeParse({
+        type: "speech.status",
+        state: "transcribing",
+        message: "Downloading YouTube audio… 50%",
+        progress: 0.5,
+      }).success
+    ).toBe(true);
+
+    expect(
+      SessionSSEEventSchema.safeParse({
+        type: "speech.status",
+        state: "transcribing",
+        progress: 0,
+      }).success
+    ).toBe(true);
+
+    expect(
+      SessionSSEEventSchema.safeParse({
+        type: "speech.status",
+        state: "transcribing",
+        progress: 1,
+      }).success
+    ).toBe(true);
+
+    expect(
+      SessionSSEEventSchema.safeParse({
+        type: "speech.status",
+        state: "transcribing",
+        progress: 1.2,
+      }).success
+    ).toBe(false);
+
+    expect(
+      SessionSSEEventSchema.safeParse({
+        type: "speech.status",
+        state: "transcribing",
+        progress: -0.1,
+      }).success
+    ).toBe(false);
+  });
+});
+
+describe("SessionStore live status tracking", () => {
+  it("tracks active speech/mapper status per session with 0 listeners and clears on idle/error/delete", () => {
+    const store = createIsolatedStore();
+    const s1 = store.createSession({ title: "Thread A" });
+    const s2 = store.createSession({ title: "Thread B" });
+
+    expect(store.getLiveStatus(s1.id)).toEqual({ speech: undefined, mapper: undefined });
+
+    // Broadcast active status on s1 with NO SSE subscribers
+    store.broadcast(s1.id, {
+      type: "speech.status",
+      state: "transcribing",
+      message: "Downloading YouTube audio… 50%",
+      progress: 0.5,
+    });
+    store.broadcast(s1.id, {
+      type: "mapper.status",
+      status: "analyzing",
+      message: "Mapping turns…",
+    });
+
+    // s1 has active status; s2 remains completely unaffected
+    expect(store.getLiveStatus(s1.id)).toEqual({
+      speech: {
+        type: "speech.status",
+        state: "transcribing",
+        message: "Downloading YouTube audio… 50%",
+        progress: 0.5,
+      },
+      mapper: {
+        type: "mapper.status",
+        status: "analyzing",
+        message: "Mapping turns…",
+      },
+    });
+    expect(store.getLiveStatus(s2.id)).toEqual({ speech: undefined, mapper: undefined });
+
+    // Transitioning to indeterminate diarization replaces previous determinate status
+    store.broadcast(s1.id, {
+      type: "speech.status",
+      state: "transcribing",
+      message: "Global Nemotron 3 Diarization 0:00–2:00…",
+    });
+    expect(store.getLiveStatus(s1.id).speech).toEqual({
+      type: "speech.status",
+      state: "transcribing",
+      message: "Global Nemotron 3 Diarization 0:00–2:00…",
+    });
+
+    // Idle and warning clear respective active statuses
+    store.broadcast(s1.id, { type: "speech.status", state: "idle" });
+    store.broadcast(s1.id, {
+      type: "mapper.status",
+      status: "warning",
+      message: "Fell back to heuristic",
+    });
+    expect(store.getLiveStatus(s1.id)).toEqual({ speech: undefined, mapper: undefined });
+
+    // Deleting a session cleans up its cached live status
+    store.broadcast(s2.id, {
+      type: "speech.status",
+      state: "listening",
+      message: "Live demo conversation streaming…",
+    });
+    expect(store.getLiveStatus(s2.id).speech?.state).toBe("listening");
+    store.deleteSession(s2.id);
+    expect(store.getLiveStatus(s2.id)).toEqual({ speech: undefined, mapper: undefined });
   });
 });

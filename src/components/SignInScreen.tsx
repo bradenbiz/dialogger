@@ -51,7 +51,7 @@ export function SignInScreen() {
         )}
         <button
           type="submit"
-          className="w-full py-2 rounded-lg bg-stone-900 text-white text-sm font-medium hover:bg-stone-800 transition"
+          className="cursor-pointer w-full py-2 rounded-lg bg-stone-900 text-white text-sm font-medium hover:bg-stone-800 transition"
         >
           Unlock
         </button>

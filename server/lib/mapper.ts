@@ -445,6 +445,8 @@ export class DialogueMapperEngine {
       return qId;
     };
 
+    const handledTurnIds = new Set<string>();
+
     for (const turn of turns) {
       const raw = turn.text.trim();
       if (raw.length < 4) continue;
@@ -472,12 +474,13 @@ export class DialogueMapperEngine {
         const distilled = distillLabel(sentence);
         if (!distilled) continue;
 
-        // Skip pure marketing / sponsor reads
+        // Skip pure marketing / sponsor reads (mark handled so they aren't re-evaluated)
         if (
           /\b(subscribe to our|promo code|discount code|check out our sponsor|brought to you by|use code)\b/.test(
             lower
           )
         ) {
+          handledTurnIds.add(turn.id);
           continue;
         }
 
@@ -514,6 +517,15 @@ export class DialogueMapperEngine {
           );
         const isIdea =
           /\b(we could|we should|i'?d|i propose|what about|alternatively|option|let'?s|why don'?t we|how about|suggest|recommend|build|use|run|expose|adopt)\b/.test(
+            lower
+          );
+
+        // A short confirmation ("Yeah.", "Yes.", "Agreed.") is a valid
+        // reply: it confirms the preceding question or idea, so it maps
+        // as a pro rather than being left unplaceable.
+        const isConfirmation =
+          sentence.split(/\s+/).length <= 4 &&
+          /^(yeah|yes|yep|yup|right|correct|exactly|agreed|agree|definitely|absolutely|for sure|sounds good|that works|i agree|i'?m in|let'?s do it|mmhmm|uh-huh|uh huh|okay|ok|true|indeed|you got it|you bet|of course|totally)\b/.test(
             lower
           );
 
@@ -577,6 +589,23 @@ export class DialogueMapperEngine {
             speakerIds: [turn.speakerId],
           });
           virtualNodes.push({ id, type: "pro", parentId });
+        } else if (isConfirmation) {
+          const parentId =
+            lastOfType("idea") ||
+            lastOfType("question") ||
+            ensureRootQuestion(turn);
+          const id = makeId("p");
+          ops.push({
+            op: "add_node",
+            id,
+            type: "pro",
+            label: distilled,
+            parentId,
+            relationLabel: "supports",
+            turnIds: [turn.id],
+            speakerIds: [turn.speakerId],
+          });
+          virtualNodes.push({ id, type: "pro", parentId });
         } else if (isIdea) {
           const parentId = ensureRootQuestion(turn);
           const id = makeId("i");
@@ -591,7 +620,7 @@ export class DialogueMapperEngine {
             speakerIds: [turn.speakerId],
           });
           virtualNodes.push({ id, type: "idea", parentId });
-        } else if (sentence.split(/\s+/).length >= 6) {
+        } else if (sentence.split(/\s+/).length >= 3) {
           const parentId =
             lastOfType("question") || lastOfType("idea") || ensureRootQuestion(turn);
           const id = makeId("n");
@@ -610,13 +639,24 @@ export class DialogueMapperEngine {
       }
     }
 
+    // Only mark a turn mapped when it was actually handled (placed on the map,
+    // recorded as host context, or intentionally skipped as a sponsor read).
+    // Turns the mapper cannot place stay unmapped instead of vanishing silently.
+    const placedTurnIds = new Set<string>(handledTurnIds);
+    for (const op of ops) {
+      if ((op.op === "add_node" || op.op === "add_host_context") && op.turnIds) {
+        for (const tid of op.turnIds) placedTurnIds.add(tid);
+      }
+    }
+    const unplacedCount = turns.length - placedTurnIds.size;
+
     return {
       actor: "heuristic",
       summary:
         ops.length > 0
-          ? `Local Conklin mapper applied ${ops.length} update${ops.length === 1 ? "" : "s"}`
+          ? `Local Conklin mapper applied ${ops.length} update${ops.length === 1 ? "" : "s"}${unplacedCount > 0 ? `; ${unplacedCount} turn${unplacedCount === 1 ? "" : "s"} could not be placed` : ""}`
           : "No substantive IBIS items detected",
-      markTurnIdsMapped: turns.map((t) => t.id),
+      markTurnIdsMapped: [...placedTurnIds],
       ops,
     };
   }

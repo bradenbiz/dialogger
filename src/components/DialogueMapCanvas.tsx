@@ -16,6 +16,7 @@ import { IBIS_NODE_META, LEGAL_IBIS_CHILDREN, type ConklinMapStats } from "@shar
 import { computeDialogueMapLayout, type PositionedNode } from "@/lib/layout";
 import { preloadNodeEditor, preloadOnIntent } from "@/components/panels";
 import type { FacilitationLens } from "./ConklinMetrics";
+import { Tooltip } from "@/components/ui/Tooltip";
 
 interface DialogueMapCanvasProps {
   session: DialogueSession;
@@ -180,6 +181,15 @@ export function DialogueMapCanvas({
 
   const handlePointerDown = (e: React.PointerEvent) => {
     if ((e.target as HTMLElement).closest("[data-ibis-node]")) return;
+    // Interactive elements inside the canvas (empty-state card buttons, node
+    // controls) must receive their clicks: starting a drag here captures the
+    // pointer and swallows the click, so the buttons never fire.
+    if (
+      (e.target as HTMLElement).closest(
+        "button, a, input, select, textarea, [role='button']"
+      )
+    )
+      return;
     setFollowLive(false);
     dragRef.current = {
       dragging: true,
@@ -255,7 +265,7 @@ export function DialogueMapCanvas({
                 type="button"
                 onClick={onOpenYouTube}
                 {...preloadOnIntent("youtube")}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold bg-stone-900 text-white hover:bg-stone-800 transition shadow-xs"
+                className="cursor-pointer inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold bg-stone-900 text-white hover:bg-stone-800 transition shadow-xs"
               >
                 <Youtube className="w-4 h-4 text-rose-400" />
                 Try a YouTube Link
@@ -263,7 +273,7 @@ export function DialogueMapCanvas({
               <button
                 type="button"
                 onClick={onTriggerUpload}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium bg-white border border-stone-300 text-stone-800 hover:bg-stone-50 transition"
+                className="cursor-pointer inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium bg-white border border-stone-300 text-stone-800 hover:bg-stone-50 transition"
               >
                 <Upload className="w-4 h-4 text-stone-500" />
                 Audio File
@@ -271,7 +281,7 @@ export function DialogueMapCanvas({
               <button
                 type="button"
                 onClick={onStartDemo}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium bg-white border border-stone-300 text-stone-800 hover:bg-stone-50 transition"
+                className="cursor-pointer inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium bg-white border border-stone-300 text-stone-800 hover:bg-stone-50 transition"
               >
                 <Play className="w-4 h-4 fill-current text-amber-500" />
                 Silent Demo
@@ -279,7 +289,7 @@ export function DialogueMapCanvas({
               <button
                 type="button"
                 onClick={() => onQuickAddChild(null, "question")}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-medium bg-blue-50 border border-blue-200 text-blue-800 hover:bg-blue-100 transition"
+                className="cursor-pointer inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-medium bg-blue-50 border border-blue-200 text-blue-800 hover:bg-blue-100 transition"
               >
                 <Plus className="w-4 h-4" />
                 Root Question
@@ -414,65 +424,70 @@ export function DialogueMapCanvas({
 
       {/* Floating Canvas Controls (Bottom Right) */}
       <div className="absolute bottom-4 right-4 z-20 flex items-center gap-1.5 bg-white/95 backdrop-blur border border-stone-200 rounded-xl shadow-sm p-1">
-        <button
-          type="button"
-          onClick={() => onQuickAddChild(null, "question")}
-          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-blue-700 hover:bg-blue-50 transition"
-          title="Add a new root Question (?)"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span>Question</span>
-        </button>
+        <Tooltip content="Add a new root Question (?)">
+          <button
+            type="button"
+            onClick={() => onQuickAddChild(null, "question")}
+            className="cursor-pointer inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-blue-700 hover:bg-blue-50 transition"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Question</span>
+          </button>
+        </Tooltip>
 
         <div className="w-px h-5 bg-stone-200" />
 
-        <button
-          type="button"
-          onClick={() => setFollowLive((v) => !v)}
-          className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium transition ${
-            followLive
-              ? "bg-blue-50 text-blue-700"
-              : "text-stone-500 hover:bg-stone-100"
-          }`}
-          title="Automatically frame new nodes as they arrive live"
-        >
-          <Compass className="w-3.5 h-3.5" />
-          <span>Follow</span>
-        </button>
+        <Tooltip content="Automatically frame new nodes as they arrive live">
+          <button
+            type="button"
+            onClick={() => setFollowLive((v) => !v)}
+            className={`cursor-pointer inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium transition ${
+              followLive
+                ? "bg-blue-50 text-blue-700"
+                : "text-stone-500 hover:bg-stone-100"
+            }`}
+          >
+            <Compass className="w-3.5 h-3.5" />
+            <span>Follow</span>
+          </button>
+        </Tooltip>
 
         <div className="w-px h-5 bg-stone-200" />
 
-        <button
-          type="button"
-          onClick={() =>
-            setTransform((t) => ({ ...t, scale: Math.max(0.25, t.scale / 1.15) }))
-          }
-          className="p-1.5 rounded-lg text-stone-600 hover:bg-stone-100"
-          title="Zoom out"
-        >
-          <Minus className="w-3.5 h-3.5" />
-        </button>
+        <Tooltip content="Zoom out" label>
+          <button
+            type="button"
+            onClick={() =>
+              setTransform((t) => ({ ...t, scale: Math.max(0.25, t.scale / 1.15) }))
+            }
+            className="cursor-pointer p-1.5 rounded-lg text-stone-600 hover:bg-stone-100"
+          >
+            <Minus className="w-3.5 h-3.5" />
+          </button>
+        </Tooltip>
         <span className="text-[11px] font-mono-code text-stone-500 w-10 text-center">
           {Math.round(transform.scale * 100)}%
         </span>
-        <button
-          type="button"
-          onClick={() =>
-            setTransform((t) => ({ ...t, scale: Math.min(2, t.scale * 1.15) }))
-          }
-          className="p-1.5 rounded-lg text-stone-600 hover:bg-stone-100"
-          title="Zoom in"
-        >
-          <Plus className="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={fitView}
-          className="p-1.5 rounded-lg text-stone-600 hover:bg-stone-100"
-          title="Fit entire Dialogue Map to screen"
-        >
-          <Maximize2 className="w-3.5 h-3.5" />
-        </button>
+        <Tooltip content="Zoom in" label>
+          <button
+            type="button"
+            onClick={() =>
+              setTransform((t) => ({ ...t, scale: Math.min(2, t.scale * 1.15) }))
+            }
+            className="cursor-pointer p-1.5 rounded-lg text-stone-600 hover:bg-stone-100"
+          >
+            <Plus className="w-3.5 h-3.5" />
+          </button>
+        </Tooltip>
+        <Tooltip content="Fit entire Dialogue Map to screen" label>
+          <button
+            type="button"
+            onClick={fitView}
+            className="cursor-pointer p-1.5 rounded-lg text-stone-600 hover:bg-stone-100"
+          >
+            <Maximize2 className="w-3.5 h-3.5" />
+          </button>
+        </Tooltip>
       </div>
     </div>
   );
@@ -528,13 +543,14 @@ function IBISNodeCard({
     >
       <div className="flex items-start gap-2.5">
         {/* Authentic Conklin IBIS Symbol Badge */}
-        <div
-          style={{ backgroundColor: meta.badgeBg, color: meta.badgeText }}
-          className="w-7 h-7 rounded-lg flex items-center justify-center font-bold text-sm shrink-0 shadow-xs mt-0.5"
-          title={`${meta.name} — ${meta.description}`}
-        >
-          {meta.symbol}
-        </div>
+        <Tooltip content={`${meta.name} — ${meta.description}`}>
+          <div
+            style={{ backgroundColor: meta.badgeBg, color: meta.badgeText }}
+            className="w-7 h-7 rounded-lg flex items-center justify-center font-bold text-sm shrink-0 shadow-xs mt-0.5"
+          >
+            {meta.symbol}
+          </div>
+        </Tooltip>
 
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-1 mb-0.5">
@@ -586,23 +602,24 @@ function IBISNodeCard({
 
       {/* Collapse / Expand Subtree Handle */}
       {item.childCount > 0 && (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onToggleCollapse();
-          }}
-          className="absolute -right-3 top-1/2 -translate-y-1/2 h-6 min-w-6 px-1 rounded-full bg-white border border-stone-300 shadow-xs text-[10px] font-semibold text-stone-600 hover:border-stone-500 flex items-center justify-center gap-0.5"
-          title={isCollapsed ? "Expand branch" : "Collapse branch"}
-        >
-          {isCollapsed ? (
-            <>
-              <span>+{item.hiddenDescendantCount}</span>
-            </>
-          ) : (
-            <ChevronRight className="w-3 h-3 rotate-180" />
-          )}
-        </button>
+        <Tooltip content={isCollapsed ? "Expand branch" : "Collapse branch"} label>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleCollapse();
+            }}
+            className="cursor-pointer absolute -right-3 top-1/2 -translate-y-1/2 h-6 min-w-6 px-1 rounded-full bg-white border border-stone-300 shadow-xs text-[10px] font-semibold text-stone-600 hover:border-stone-500 flex items-center justify-center gap-0.5"
+          >
+            {isCollapsed ? (
+              <>
+                <span>+{item.hiddenDescendantCount}</span>
+              </>
+            ) : (
+              <ChevronRight className="w-3 h-3 rotate-180" />
+            )}
+          </button>
+        </Tooltip>
       )}
 
       {/* Hover Quick-Add Legal IBIS Child Bar */}
@@ -610,19 +627,19 @@ function IBISNodeCard({
         {legalChildren.map((childType) => {
           const cm = IBIS_NODE_META[childType];
           return (
-            <button
-              key={childType}
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onQuickAdd(childType);
-              }}
-              style={{ color: cm.accent }}
-              className="w-5 h-5 rounded-full hover:bg-stone-100 text-[11px] font-bold flex items-center justify-center"
-              title={`Add child ${cm.name} (${cm.symbol})`}
-            >
-              {cm.symbol}
-            </button>
+            <Tooltip key={childType} content={`Add child ${cm.name} (${cm.symbol})`} label>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onQuickAdd(childType);
+                }}
+                style={{ color: cm.accent }}
+                className="cursor-pointer w-5 h-5 rounded-full hover:bg-stone-100 text-[11px] font-bold flex items-center justify-center"
+              >
+                {cm.symbol}
+              </button>
+            </Tooltip>
           );
         })}
       </div>

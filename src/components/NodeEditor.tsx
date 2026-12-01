@@ -13,6 +13,7 @@ import {
 } from "@shared/schemas/models";
 import { IBIS_NODE_META, LEGAL_IBIS_CHILDREN } from "@shared/ibis";
 import { formatTime } from "@/lib/format";
+import { FieldLabel } from "@/components/ui/Field";
 
 interface NodeEditorProps {
   session: DialogueSession;
@@ -107,7 +108,7 @@ export function NodeEditor({
         <button
           type="button"
           onClick={onClose}
-          className="p-1 rounded-md text-stone-400 hover:bg-stone-100 hover:text-stone-700"
+          className="cursor-pointer p-1 rounded-md text-stone-400 hover:bg-stone-100 hover:text-stone-700"
         >
           <X className="w-4 h-4" />
         </button>
@@ -137,7 +138,7 @@ export function NodeEditor({
                         }
                       : undefined
                   }
-                  className={`flex items-center justify-center gap-1 py-1.5 rounded-lg text-xs font-semibold border transition ${
+                  className={`cursor-pointer flex items-center justify-center gap-1 py-1.5 rounded-lg text-xs font-semibold border transition ${
                     active
                       ? "shadow-xs"
                       : "bg-white border-stone-200 text-stone-600 hover:bg-stone-50"
@@ -159,7 +160,7 @@ export function NodeEditor({
           <button
             type="button"
             onClick={() => onUpdateNode(selectedNode.id, { type: "decision" })}
-            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold bg-indigo-50 border border-indigo-200 text-indigo-800 hover:bg-indigo-100 transition"
+            className="cursor-pointer w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold bg-indigo-50 border border-indigo-200 text-indigo-800 hover:bg-indigo-100 transition"
           >
             <Award className="w-4 h-4" />
             Promote Idea to Agreed Decision (✓)
@@ -169,9 +170,9 @@ export function NodeEditor({
         {/* Label & Detail Editor */}
         <div className="space-y-2.5">
           <div>
-            <label className="block text-[11px] font-semibold uppercase tracking-wider text-stone-400 mb-1">
+            <FieldLabel variant="inspector">
               Distilled Label
-            </label>
+            </FieldLabel>
             <textarea
               rows={3}
               value={labelDraft}
@@ -182,9 +183,9 @@ export function NodeEditor({
           </div>
 
           <div>
-            <label className="block text-[11px] font-semibold uppercase tracking-wider text-stone-400 mb-1">
+            <FieldLabel variant="inspector">
               Framing Note / Criteria
-            </label>
+            </FieldLabel>
             <textarea
               rows={2}
               value={detailDraft}
@@ -226,7 +227,7 @@ export function NodeEditor({
                         }
                       : undefined
                   }
-                  className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border transition ${
+                  className={`cursor-pointer px-2 py-0.5 rounded-md text-[11px] font-semibold border transition ${
                     childType === ct
                       ? ""
                       : "bg-white border-stone-200 text-stone-600 hover:bg-stone-100"
@@ -247,7 +248,7 @@ export function NodeEditor({
             <button
               type="submit"
               disabled={!childLabel.trim()}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-stone-900 text-white text-xs font-semibold hover:bg-stone-800 disabled:opacity-40"
+              className="cursor-pointer disabled:cursor-not-allowed inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-stone-900 text-white text-xs font-semibold hover:bg-stone-800 disabled:opacity-40"
             >
               <Plus className="w-3.5 h-3.5" />
             </button>
@@ -305,7 +306,7 @@ export function NodeEditor({
         <button
           type="button"
           onClick={() => onDeleteNode(selectedNode.id)}
-          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-rose-700 hover:bg-rose-50 font-medium transition"
+          className="cursor-pointer inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-rose-700 hover:bg-rose-50 font-medium transition"
         >
           <Trash2 className="w-3.5 h-3.5" />
           Delete Branch

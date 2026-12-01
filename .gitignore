@@ -7,3 +7,9 @@ dist
 .DS_Store
 .output
 .nitro
+
+# Deployment-local: session data, model binaries, and backups (never commit)
+data/
+models/
+*.bak
+docker-compose.mac.yml
