@@ -4,7 +4,7 @@ import Scissors from "lucide-react/icons/scissors";
 import Square from "lucide-react/icons/square";
 import type { DialogueSession, SessionAudioMeta } from "@shared/schemas/models";
 import { AudioScrubber, parseClock } from "@/components/AudioScrubber";
-import { formatTime } from "@/lib/format";
+import { audioCacheKey, formatTime } from "@/lib/format";
 import { Tooltip } from "@/components/ui/Tooltip";
 
 interface SessionAudioControlsProps {
@@ -46,7 +46,7 @@ export function SessionAudioControls({
   return (
     <>
       <AudioScrubber
-        src={`/api/sessions/${encodeURIComponent(session.id)}/audio?v=${encodeURIComponent(session.updatedAt)}`}
+        src={`/api/sessions/${encodeURIComponent(session.id)}/audio?v=${encodeURIComponent(audioCacheKey(audio))}`}
         durationHintSec={audio.durationSec}
         seekRequest={seekRequest}
         onTimeUpdate={onAudioTimeUpdate}

@@ -12,6 +12,7 @@ class Pcm16DownsamplerProcessor extends AudioWorkletProcessor {
     this.prevSample = 0;
     this.buffer = [];
     this.targetChunkSamples = 2560; // 160ms at 16kHz (matches NeMo-Speech.cpp streaming chunk)
+    this.lastLevelAt = 0;
   }
 
   process(inputs) {
@@ -45,9 +46,11 @@ class Pcm16DownsamplerProcessor extends AudioWorkletProcessor {
 
     while (this.buffer.length >= this.targetChunkSamples) {
       const pcm16 = new Int16Array(this.buffer.splice(0, this.targetChunkSamples));
-      this.port.postMessage({ pcm16: pcm16.buffer, rms }, [pcm16.buffer]);
+      this.port.postMessage({ pcm16: pcm16.buffer }, [pcm16.buffer]);
     }
-    if (rms > 0.002) {
+    // ~10 Hz is enough for the meter and keeps the main thread off the audio clock.
+    if (currentTime - this.lastLevelAt >= 0.1) {
+      this.lastLevelAt = currentTime;
       this.port.postMessage({ rms });
     }
     return true;

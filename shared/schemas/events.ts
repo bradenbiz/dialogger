@@ -22,6 +22,7 @@ export const SessionSSEEventSchema = named(
       title: z.string(),
       rootFocus: z.string().optional(),
       autoMap: z.boolean(),
+      updatedAt: z.string().optional(),
     }),
     z.object({ type: z.literal("session.audio"), audio: SessionAudioMetaSchema }),
     z.object({
@@ -48,6 +49,7 @@ export const SessionSSEEventSchema = named(
       crossLinks: z.array(IBISCrossLinkSchema),
       affectedNodeIds: z.array(z.string()),
       activity: MapActivityEntrySchema.optional(),
+      updatedAt: z.string().optional(),
     }),
     z.object({
       type: z.literal("mapper.status"),

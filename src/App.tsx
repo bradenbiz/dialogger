@@ -37,18 +37,16 @@ import {
   type InboxEvent,
   type InboxSeverity,
 } from "@/lib/inbox";
+import {
+  clearLiveSession,
+  getListening,
+  getSpeechStatus,
+  patchSpeechStatus,
+  setListening,
+  setMicLevel,
+  setPartialText,
+} from "@/lib/live-ui";
 import { closePanel, openPanel, useUrlState } from "@/lib/url-state";
-
-interface SessionLiveState {
-  partialText?: string;
-  isTranscribing?: boolean;
-  isDemoRunning?: boolean;
-  speechMessage?: string;
-  speechProgress?: number;
-  speechStageStartedAt?: number;
-  mapperBusy?: boolean;
-  mapperMessage?: string;
-}
 
 export function App() {
   const [url, setUrl] = useUrlState();
@@ -73,12 +71,6 @@ export function App() {
     null
   );
 
-  const [isListening, setIsListening] = useState(false);
-  const [micLevel, setMicLevel] = useState(0);
-  const [liveBySession, setLiveBySession] = useState<
-    Record<string, SessionLiveState>
-  >({});
-  const [speechElapsedSec, setSpeechElapsedSec] = useState(0);
   const [inboxEvents, setInboxEvents] = useState<InboxEvent[]>([]);
   const [seenNudgeIds, setSeenNudgeIds] = useState<Set<string>>(() => new Set());
   const [dismissedNudgeIds, setDismissedNudgeIds] = useState<Set<string>>(() => new Set());
@@ -92,44 +84,6 @@ export function App() {
   const micRef = useRef<LiveMicController | null>(null);
   const uploadInputRef = useRef<HTMLInputElement>(null);
   const pendingClientJobsRef = useRef<Set<string>>(new Set());
-
-  const patchSessionLive = useCallback(
-    (
-      sessionId: string,
-      patch:
-        | Partial<SessionLiveState>
-        | ((prev: SessionLiveState | undefined) => Partial<SessionLiveState>)
-    ) => {
-      setLiveBySession((prev) => {
-        const current = prev[sessionId];
-        const delta = typeof patch === "function" ? patch(current) : patch;
-        return {
-          ...prev,
-          [sessionId]: { ...current, ...delta },
-        };
-      });
-    },
-    []
-  );
-
-  const clearSessionLive = useCallback((sessionId: string) => {
-    setLiveBySession((prev) => {
-      if (!(sessionId in prev)) return prev;
-      const next = { ...prev };
-      delete next[sessionId];
-      return next;
-    });
-  }, []);
-
-  const activeLive = activeSessionId ? liveBySession[activeSessionId] : undefined;
-  const partialText = activeLive?.partialText ?? "";
-  const isTranscribing = activeLive?.isTranscribing ?? false;
-  const isDemoRunning = activeLive?.isDemoRunning ?? false;
-  const speechMessage = activeLive?.speechMessage;
-  const speechProgress = activeLive?.speechProgress;
-  const speechStageStartedAt = activeLive?.speechStageStartedAt;
-  const mapperBusy = activeLive?.mapperBusy ?? false;
-  const mapperMessage = activeLive?.mapperMessage;
 
   const pushInbox = useCallback(
     (input: { severity: InboxSeverity; source: string; message: string }) => {
@@ -161,14 +115,14 @@ export function App() {
   const failClientJob = useCallback(
     (sessionId: string, source: string, err: unknown) => {
       reportError(source, err);
-      patchSessionLive(sessionId, {
+      patchSpeechStatus(sessionId, {
         isTranscribing: false,
         speechMessage: undefined,
         speechProgress: undefined,
         speechStageStartedAt: undefined,
       });
     },
-    [reportError, patchSessionLive]
+    [reportError]
   );
 
   /** Shows a session the server just returned (cache it, then make it the open one). */
@@ -253,17 +207,17 @@ export function App() {
           // Clear any stale client status before the server's active status replay arrives
           // (unless this tab still has an in-flight upload/request before the server starts).
           if (!pendingClientJobsRef.current.has(sessionId)) {
-            clearSessionLive(sessionId);
+            clearLiveSession(sessionId);
           }
           break;
 
         case "transcript.partial":
-          patchSessionLive(sessionId, { partialText: evt.text });
+          setPartialText(sessionId, evt.text);
           break;
 
         case "transcript.turn":
         case "transcript.turns_batch":
-          patchSessionLive(sessionId, { partialText: "" });
+          setPartialText(sessionId, "");
           break;
 
         case "map.updated":
@@ -274,7 +228,7 @@ export function App() {
           break;
 
         case "mapper.status":
-          patchSessionLive(sessionId, {
+          patchSpeechStatus(sessionId, {
             mapperBusy: evt.status === "analyzing",
             mapperMessage: evt.status === "analyzing" ? evt.message : undefined,
           });
@@ -288,7 +242,7 @@ export function App() {
           break;
 
         case "speech.status":
-          patchSessionLive(sessionId, (prev) => {
+          patchSpeechStatus(sessionId, (prev) => {
             const nextTranscribing = evt.state === "transcribing";
             const nextMessage =
               evt.state === "listening" || evt.state === "transcribing"
@@ -334,23 +288,7 @@ export function App() {
       active = false;
       unsubscribe();
     };
-  }, [activeSessionId, pushInbox, patchSessionLive, clearSessionLive]);
-
-  // Tick elapsed seconds while the active session runs a speech step without a
-  // determinate percentage (e.g. Global Nemotron 3 Diarization).
-  const showSpeechElapsed = isTranscribing && speechProgress === undefined;
-  useEffect(() => {
-    if (!showSpeechElapsed) {
-      setSpeechElapsedSec(0);
-      return;
-    }
-    const startedAt = speechStageStartedAt ?? Date.now();
-    setSpeechElapsedSec(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
-    const id = window.setInterval(() => {
-      setSpeechElapsedSec(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [activeSessionId, showSpeechElapsed, speechMessage, speechStageStartedAt]);
+  }, [activeSessionId, pushInbox]);
 
   const stats = useMemo(
     () =>
@@ -432,7 +370,7 @@ export function App() {
   const handleSelectSession = async (id: string) => {
     micRef.current?.stop();
     micRef.current = null;
-    setIsListening(false);
+    setListening(false);
     setSelectedNodeId(null);
     setHighlightedNodeIds(new Set());
     setActiveSpeakerFilter(null);
@@ -443,7 +381,7 @@ export function App() {
   const handleCreateSession = async () => {
     micRef.current?.stop();
     micRef.current = null;
-    setIsListening(false);
+    setListening(false);
     try {
       const { session: created } = await api.createSession({
         title: "New Dialogue Map",
@@ -460,7 +398,7 @@ export function App() {
     try {
       await api.deleteSession(id);
       pendingClientJobsRef.current.delete(id);
-      clearSessionLive(id);
+      clearLiveSession(id);
       const remaining = await invalidateSessions();
       if (session?.id === id) {
         if (remaining?.[0]) {
@@ -479,31 +417,31 @@ export function App() {
   const handleToggleMic = async () => {
     if (!session) return;
     const micSessionId = session.id;
-    if (isListening) {
+    if (getListening()) {
       micRef.current?.stop();
       micRef.current = null;
-      setIsListening(false);
+      setListening(false);
       return;
     }
 
     try {
-      setIsListening(true);
+      setListening(true);
       // Mic capture (AudioWorklet + WebSocket) only loads the first time the mic is turned on.
       const { startLiveMicCapture } = await import("@/lib/audio-capture");
       const controller = await startLiveMicCapture(micSessionId, {
         onLevel: setMicLevel,
-        onStatus: (msg) => patchSessionLive(micSessionId, { speechMessage: msg }),
+        onStatus: (msg) => patchSpeechStatus(micSessionId, { speechMessage: msg }),
         onError: (msg) =>
           pushInbox({ severity: "error", source: "Speech", message: msg }),
         onClose: () => {
-          setIsListening(false);
+          setListening(false);
           setMicLevel(0);
           micRef.current = null;
         },
       });
       micRef.current = controller;
     } catch (err) {
-      setIsListening(false);
+      setListening(false);
       reportError("Speech", err);
     }
   };
@@ -533,7 +471,7 @@ export function App() {
     // Show the upload phase right away; the server's SSE status takes over
     // once it starts processing, so the pill never reads "Transcribing…"
     // while the file is still being sent.
-    patchSessionLive(targetId, {
+    patchSpeechStatus(targetId, {
       isTranscribing: true,
       speechMessage: "Uploading audio…",
       speechProgress: undefined,
@@ -574,7 +512,7 @@ export function App() {
 
     const targetId = targetSession.id;
     pendingClientJobsRef.current.add(targetId);
-    patchSessionLive(targetId, {
+    patchSpeechStatus(targetId, {
       isTranscribing: true,
       speechProgress: undefined,
       speechStageStartedAt: Date.now(),
@@ -605,7 +543,7 @@ export function App() {
     if (!session) return;
     const targetId = session.id;
     pendingClientJobsRef.current.add(targetId);
-    patchSessionLive(targetId, {
+    patchSpeechStatus(targetId, {
       isTranscribing: true,
       speechProgress: undefined,
       speechStageStartedAt: Date.now(),
@@ -653,9 +591,9 @@ export function App() {
     if (!session) return;
     let targetId = session.id;
     try {
-      if (isDemoRunning) {
+      if (getSpeechStatus(session.id).isDemoRunning) {
         await api.stopDemo(session.id);
-        patchSessionLive(session.id, { isDemoRunning: false });
+        patchSpeechStatus(session.id, { isDemoRunning: false });
       } else {
         let targetSession = session;
         const hasRealContent =
@@ -673,11 +611,11 @@ export function App() {
         setSelectedNodeId(null);
         setHighlightedNodeIds(new Set());
         setLens("all");
-        patchSessionLive(targetId, { isDemoRunning: true });
+        patchSpeechStatus(targetId, { isDemoRunning: true });
         await api.startDemo(targetId, { intervalMs: 1750 });
       }
     } catch (err) {
-      patchSessionLive(targetId, { isDemoRunning: false });
+      patchSpeechStatus(targetId, { isDemoRunning: false });
       reportError("Demo", err);
     }
   };
@@ -762,15 +700,6 @@ export function App() {
         <TopBar
           session={session}
           sessions={sessions}
-          isListening={isListening}
-          micLevel={micLevel}
-          isTranscribing={isTranscribing}
-          isDemoRunning={isDemoRunning}
-          speechMessage={speechMessage}
-          speechProgress={speechProgress}
-          speechElapsedSec={speechElapsedSec}
-          mapperBusy={mapperBusy}
-          mapperMessage={mapperMessage}
           onSelectSession={(id) => void handleSelectSession(id)}
           onCreateSession={() => void handleCreateSession()}
           onDeleteSession={(id) => void handleDeleteSession(id)}
@@ -811,16 +740,10 @@ export function App() {
           {session ? (
             <TranscriptPanel
               session={session}
-              partialText={partialText}
               highlightedTurnIds={highlightedTurnIds}
               playingTurnId={playingTurnId}
               seekRequest={seekRequest}
               activeSpeakerFilter={activeSpeakerFilter}
-              mapperBusy={mapperBusy}
-              isTranscribing={isTranscribing}
-              speechMessage={speechMessage}
-              speechProgress={speechProgress}
-              speechElapsedSec={speechElapsedSec}
               onAudioTimeUpdate={handleAudioTimeUpdate}
               onTranscribeSavedAudio={(sec) => void handleTranscribeSavedAudio(sec)}
               onTrimAudio={async (params) => {
