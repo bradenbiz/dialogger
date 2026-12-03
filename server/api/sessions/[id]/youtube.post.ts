@@ -3,21 +3,17 @@ import path from "node:path";
 import { defineHandler, defineRouteMeta } from "nitro";
 import { YouTubeImportRequestSchema } from "../../../../shared/schemas/contracts";
 import { fail, getSessionParam, parseBody, startInBackground } from "../../../lib/http";
+import { diarizedStreamHandlers, finishBatchTranscript } from "../../../lib/diarized-ingest";
 import {
   broadcastJobIdle,
   finishTranscribeJob,
   isCurrentJob,
-  mapAddedTurnsInChunks,
   reportJobError,
   runAutoMap,
   startTranscribeJob,
 } from "../../../lib/jobs";
 import { speechEngine } from "../../../lib/speech";
-import {
-  createDiarizationWindowContext,
-  sessionStore,
-  type DiarizationWindowContext,
-} from "../../../lib/store";
+import { sessionStore } from "../../../lib/store";
 import { voiceBank } from "../../../lib/voicebank";
 import { downloadYouTubeAudio, encodePlayableMp3, hasYtDlp } from "../../../lib/youtube";
 
@@ -211,87 +207,16 @@ export default defineHandler(async (event) => {
           message: `Live streaming "${downloaded.metadata.title.slice(0, 34)}" (${asrModel} + ${diarizationModel})…`,
         });
 
-        const ytWindowContexts = new Map<number, DiarizationWindowContext>();
-        const streamRes = await speechEngine.streamTranscribeAndDiarizeFile(
-          downloaded.rawPath,
-          {
-            asrModel,
-            diarizationModel,
-            signal: abortController.signal,
-            getVoiceSeeds: () => {
-              const cur = sessionStore.getSession(session.id);
-              const names =
-                cur && cur.speakers.length > 0
-                  ? cur.speakers.map((s) => s.name)
-                  : preferredSpeakerNames;
-              return voiceBank.getSeeds(names);
-            },
-            onStatus: (message) => {
-              if (!isCurrentJob(session.id, abortController)) return;
-              sessionStore.broadcast(session.id, {
-                type: "speech.status",
-                state: "transcribing",
-                message,
-              });
-            },
-            onPartial: (text) => {
-              if (!isCurrentJob(session.id, abortController)) return;
-              sessionStore.broadcast(session.id, {
-                type: "transcript.partial",
-                text,
-                timestamp: new Date().toISOString(),
-              });
-            },
-            onProgress: (processedSec, totalSec) => {
-              if (!isCurrentJob(session.id, abortController)) return;
-              const fraction =
-                totalSec > 0 ? Math.min(1, Math.max(0, processedSec / totalSec)) : 0;
-              const pct = Math.round(fraction * 100);
-              sessionStore.broadcast(session.id, {
-                type: "speech.status",
-                state: "transcribing",
-                message: `Live diarizing ${Math.floor(processedSec / 60)}:${String(Math.floor(processedSec % 60)).padStart(2, "0")} / ${Math.floor(totalSec / 60)}:${String(Math.floor(totalSec % 60)).padStart(2, "0")} (${pct}%)`,
-                progress: fraction,
-              });
-            },
-            onTurns: (turns, _sec, windowInfo) => {
-              if (!isCurrentJob(session.id, abortController)) return;
-              const winKey = windowInfo?.windowIndex ?? 0;
-              let winCtx = ytWindowContexts.get(winKey);
-              if (!winCtx) {
-                winCtx = createDiarizationWindowContext(windowInfo?.slotNames);
-                ytWindowContexts.set(winKey, winCtx);
-              }
-              const added = sessionStore.appendTurns(
-                session.id,
-                turns.map((t) => ({
-                  speakerChannel: t.speakerChannel,
-                  speakerName: t.speakerName,
-                  text: t.text,
-                  startSec: t.startSec,
-                  endSec: t.endSec,
-                  overlap: t.overlap,
-                  overlapWith: t.overlapWithChannels.map((c) => `speaker_${c}`),
-                  words: t.words,
-                  source: "file" as const,
-                })),
-                winCtx
-              );
-              turns.forEach((t, idx) => {
-                if (t.speakerName && added[idx]) {
-                  sessionStore.markSpeakerVoiceEnrolled(
-                    session.id,
-                    added[idx].speakerId,
-                    true
-                  );
-                }
-              });
-              if (autoMap && added.length > 0) {
-                void runAutoMap(session.id);
-              }
-            },
-          }
-        );
+        const streamRes = await speechEngine.streamTranscribeAndDiarizeFile(downloaded.rawPath, {
+          asrModel,
+          diarizationModel,
+          ...diarizedStreamHandlers({
+            sessionId: session.id,
+            ctrl: abortController,
+            autoMap,
+            seedNamesFallback: preferredSpeakerNames,
+          }),
+        });
 
         if (isCurrentJob(session.id, abortController)) {
           broadcastJobIdle(session.id);
@@ -325,39 +250,7 @@ export default defineHandler(async (event) => {
         return;
       }
 
-      const ytBatchWindowCtx = createDiarizationWindowContext(result.slotNames);
-      const added = sessionStore.appendTurns(
-        session.id,
-        result.turns.map((t) => ({
-          speakerChannel: t.speakerChannel,
-          speakerName: t.speakerName,
-          text: t.text,
-          startSec: t.startSec,
-          endSec: t.endSec,
-          overlap: t.overlap,
-          overlapWith: t.overlapWithChannels.map((c) => `speaker_${c}`),
-          words: t.words,
-          source: "file" as const,
-        })),
-        ytBatchWindowCtx
-      );
-      result.turns.forEach((t, idx) => {
-        if (t.speakerName && added[idx]) {
-          sessionStore.markSpeakerVoiceEnrolled(
-            session.id,
-            added[idx].speakerId,
-            true
-          );
-        }
-      });
-
-      if (isCurrentJob(session.id, abortController)) {
-        sessionStore.broadcast(session.id, { type: "speech.status", state: "idle" });
-      }
-
-      if (autoMap && added.length > 0 && isCurrentJob(session.id, abortController)) {
-        await mapAddedTurnsInChunks(session.id, abortController, added.map((t) => t.id));
-      }
+      await finishBatchTranscript(session.id, abortController, result, autoMap);
     } catch (err) {
       if (abortController.signal.aborted) return;
       reportJobError(session.id, abortController, err);

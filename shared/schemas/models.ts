@@ -165,6 +165,8 @@ export const SessionAudioMetaSchema = named(
     sourceUrl: z.string().optional(),
     sourceTitle: z.string().optional(),
     clipStartSec: z.number().optional(),
+    // Changes only when the audio file is replaced or trimmed. Absent on sessions saved before it existed.
+    revision: z.string().optional(),
   })
 );
 

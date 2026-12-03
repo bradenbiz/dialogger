@@ -16,7 +16,9 @@ import { AppendTurnsRequestSchema, IBISOpBatchSchema } from "../shared/schemas/c
 import { SessionSSEEventSchema } from "../shared/schemas/events";
 import { toOpenApiComponents } from "../shared/schemas/registry";
 import { readFormData, startInBackground } from "../server/lib/http";
-import { reduceSessionEvent } from "../src/lib/queries";
+import { mutate } from "swr";
+import { audioCacheKey } from "../src/lib/format";
+import { applySessionEvent, keys, mergeSessionList, reduceSessionEvent } from "../src/lib/queries";
 import {
   appendInboxEvent,
   buildInboxItems,
@@ -425,6 +427,55 @@ describe("SessionStore & Heuristic Conklin Mapper", () => {
     expect(cleared.hostContext.map((h) => h.id)).toEqual(["hc-manual"]);
   });
 
+  it("bumps the audio revision only when the file is replaced or trimmed", () => {
+    const store = createIsolatedStore();
+    const session = store.createSession({ title: "Audio revision" });
+    store.setSessionAudio(session.id, {
+      filename: "clip.mp3",
+      mimeType: "audio/mpeg",
+      durationSec: 10,
+    });
+    const first = store.getSession(session.id)!.audio!.revision!;
+    expect(first).toBeTruthy();
+    store.updateSessionMeta(session.id, { title: "Renamed" });
+    store.applyMapOps(session.id, {
+      actor: "human",
+      ops: [{ op: "add_node", type: "question", label: "Why?" }],
+    });
+    expect(store.getSession(session.id)!.audio!.revision).toBe(first);
+    store.applyAudioTrimState(session.id, { startSec: 1, newDurationSec: 8 });
+    const trimmed = store.getSession(session.id)!.audio!.revision!;
+    expect(trimmed).not.toBe(first);
+    store.setSessionAudio(session.id, {
+      filename: "clip.mp3",
+      mimeType: "audio/mpeg",
+      durationSec: 8,
+    });
+    expect(store.getSession(session.id)!.audio!.revision).not.toBe(trimmed);
+  });
+
+  it("broadcasts the stored audio revision and keeps it when only the duration changes", () => {
+    const store = createIsolatedStore();
+    const session = store.createSession({ title: "Audio event" });
+    const events: Array<{ type: string; audio?: { revision?: string; durationSec?: number } }> = [];
+    store.subscribe(session.id, (event) => events.push(event));
+    store.setSessionAudio(session.id, {
+      filename: "clip.mp3",
+      mimeType: "audio/mpeg",
+      durationSec: 0,
+    });
+    const stored = store.getSession(session.id)!.audio!;
+    const announced = events.filter((event) => event.type === "session.audio").at(-1);
+    expect(announced?.audio?.revision).toBe(stored.revision);
+    store.updateAudioDuration(session.id, 42);
+    const after = store.getSession(session.id)!.audio!;
+    expect(after.revision).toBe(stored.revision);
+    expect(after.durationSec).toBe(42);
+    const durationEvent = events.filter((event) => event.type === "session.audio").at(-1);
+    expect(durationEvent?.audio?.revision).toBe(stored.revision);
+    expect(durationEvent?.audio?.durationSec).toBe(42);
+  });
+
   it("drops automatic hostContext whose turns are all trimmed away while keeping manual hostContext (R2 S8)", () => {
     const store = createIsolatedStore();
     const session = store.createSession({ title: "Trim Host Context Provenance Test" });
@@ -774,6 +825,36 @@ describe("reduceSessionEvent (query cache updates from SSE)", () => {
     });
     expect(next.speakers.map((s) => s.channel)).toEqual([1, 2]);
     expect(reduceSessionEvent(base, { type: "speech.status", state: "idle" })).toBe(base);
+    const audioKey = "2026-01-01T00:00:00.000Z";
+    const withAudio = { ...base, updatedAt: audioKey };
+    expect(
+      reduceSessionEvent(withAudio, {
+        type: "map.updated",
+        updatedAt: "2026-06-01T00:00:00.000Z",
+        nodes: [],
+        crossLinks: [],
+        affectedNodeIds: [],
+      }).updatedAt
+    ).toBe(audioKey);
+    expect(
+      reduceSessionEvent(withAudio, {
+        type: "session.updated",
+        title: "Renamed",
+        autoMap: true,
+        updatedAt: "2026-06-01T00:00:00.000Z",
+      }).updatedAt
+    ).toBe(audioKey);
+    const file = { filename: "clip.mp3", mimeType: "audio/mpeg", durationSec: 10, revision: "rev-1" };
+    const snapped = reduceSessionEvent(
+      { ...withAudio, audio: file },
+      {
+        type: "session.snapshot",
+        session: { ...withAudio, audio: file, updatedAt: "2026-06-01T00:00:00.000Z", title: "Renamed" },
+      }
+    );
+    expect(snapped.updatedAt).toBe("2026-06-01T00:00:00.000Z");
+    expect(audioCacheKey(snapped.audio!)).toBe("rev-1");
+    expect(audioCacheKey({ filename: "clip.mp3" })).toBe("clip.mp3");
     expect(
       reduceSessionEvent(base, {
         type: "mapper.status",
@@ -781,6 +862,169 @@ describe("reduceSessionEvent (query cache updates from SSE)", () => {
         message: "Mapped with the built-in heuristic instead.",
       })
     ).toBe(base);
+  });
+
+  it("lays live map counts over the session list without writing that cache entry", async () => {
+    await mutate(keys.session(base.id), base, { revalidate: false });
+    const fetched = [
+      {
+        id: base.id,
+        title: base.title,
+        createdAt: "",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        nodeCount: 0,
+        turnCount: base.turns.length,
+        speakerCount: base.speakers.length,
+      },
+    ];
+    await mutate(keys.sessions, fetched, { revalidate: false });
+    applySessionEvent(base.id, {
+      type: "map.updated",
+      updatedAt: "2026-01-02T00:00:00.000Z",
+      nodes: [
+        {
+          id: "n1",
+          type: "question",
+          label: "Q",
+          parentId: null,
+          turnIds: ["t1"],
+          speakerIds: [],
+          createdAt: "",
+          updatedAt: "",
+          createdBy: "model",
+        },
+      ],
+      crossLinks: [],
+      affectedNodeIds: ["n1"],
+    });
+    const cached = await mutate(
+      keys.sessions,
+      (current: { nodeCount: number }[] | undefined) => current,
+      { revalidate: false }
+    );
+    expect(cached?.[0].nodeCount).toBe(0);
+    const shown = mergeSessionList(cached as typeof fetched);
+    expect(shown?.[0].nodeCount).toBe(1);
+    expect(shown?.[0].updatedAt).toBe("2026-01-02T00:00:00.000Z");
+  });
+
+  it("does not add a session the refreshed list left out", async () => {
+    const goneId = "gone-during-refresh";
+    await mutate(keys.session(goneId), { ...base, id: goneId }, { revalidate: false });
+    applySessionEvent(goneId, {
+      type: "map.updated",
+      updatedAt: "2026-01-03T00:00:00.000Z",
+      nodes: [
+        {
+          id: "n1",
+          type: "question",
+          label: "Q",
+          parentId: null,
+          turnIds: ["t1"],
+          speakerIds: [],
+          createdAt: "",
+          updatedAt: "",
+          createdBy: "model",
+        },
+      ],
+      crossLinks: [],
+      affectedNodeIds: ["n1"],
+    });
+    const refreshed = [
+      {
+        id: "kept",
+        title: "Kept",
+        createdAt: "",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        nodeCount: 1,
+        turnCount: 1,
+        speakerCount: 1,
+      },
+    ];
+    expect(mergeSessionList(refreshed)?.map((s) => s.id)).toEqual(["kept"]);
+  });
+
+  it("sorts the switcher by the map event time when the counts stay the same", async () => {
+    const node = {
+      id: "n1",
+      type: "question" as const,
+      label: "Q",
+      parentId: null,
+      turnIds: ["t1"],
+      speakerIds: [],
+      createdAt: "",
+      updatedAt: "",
+      createdBy: "model" as const,
+    };
+    await mutate(keys.session("edit"), { ...base, id: "edit", nodes: [node] }, { revalidate: false });
+    applySessionEvent("edit", {
+      type: "map.updated",
+      updatedAt: "2026-03-01T00:00:00.000Z",
+      nodes: [{ ...node, label: "Q2" }],
+      crossLinks: [],
+      affectedNodeIds: ["n1"],
+    });
+    const shown = mergeSessionList([
+      {
+        id: "old",
+        title: "Old",
+        createdAt: "",
+        updatedAt: "2026-02-01T00:00:00.000Z",
+        nodeCount: 1,
+        turnCount: 0,
+        speakerCount: 0,
+      },
+      {
+        id: "edit",
+        title: base.title,
+        createdAt: "",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        nodeCount: 1,
+        turnCount: base.turns.length,
+        speakerCount: base.speakers.length,
+      },
+    ]);
+    expect(shown?.map((s) => s.id)).toEqual(["edit", "old"]);
+  });
+
+  it("refreshes the switcher row from a session snapshot", () => {
+    const snap = {
+      ...base,
+      id: "snap",
+      title: "Fresh",
+      updatedAt: "2026-04-01T00:00:00.000Z",
+      nodes: [
+        {
+          id: "n1",
+          type: "question" as const,
+          label: "Q",
+          parentId: null,
+          turnIds: [],
+          speakerIds: [],
+          createdAt: "",
+          updatedAt: "",
+          createdBy: "model" as const,
+        },
+      ],
+    };
+    applySessionEvent("snap", { type: "session.snapshot", session: snap });
+    const shown = mergeSessionList([
+      {
+        id: "snap",
+        title: "Old",
+        createdAt: "",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        nodeCount: 0,
+        turnCount: 0,
+        speakerCount: 0,
+      },
+    ]);
+    expect(shown?.[0]).toMatchObject({
+      title: "Fresh",
+      nodeCount: 1,
+      turnCount: base.turns.length,
+      updatedAt: "2026-04-01T00:00:00.000Z",
+    });
   });
 });
 

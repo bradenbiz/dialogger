@@ -1,4 +1,4 @@
-import { Suspense, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { Menu, MenuItem } from "@/components/ui/Menu";
 import { Tooltip } from "@/components/ui/Tooltip";
 import Bot from "lucide-react/icons/bot";
@@ -21,6 +21,14 @@ import { preloadOnIntent } from "@/components/panels";
 import { Skeleton } from "@/components/Skeleton";
 import { formatTime } from "@/lib/format";
 import { lazyWithPreload } from "@/lib/lazy";
+import {
+  subscribeMicLevel,
+  useDemoRunning,
+  useListening,
+  useSpeechElapsed,
+  useSpeechStatus,
+  useTranscribing,
+} from "@/lib/live-ui";
 
 // The session switcher only shows once opened; it loads on hover or focus
 const { Component: SessionMenu, preloadOnIntent: preloadSessionMenu } = lazyWithPreload(() =>
@@ -40,15 +48,6 @@ interface TopBarProps {
   session?: DialogueSession;
   /** All sessions for the switcher; undefined while the list loads. */
   sessions?: SessionSummary[];
-  isListening: boolean;
-  micLevel: number;
-  isTranscribing: boolean;
-  isDemoRunning: boolean;
-  speechMessage?: string;
-  speechProgress?: number;
-  speechElapsedSec?: number;
-  mapperBusy: boolean;
-  mapperMessage?: string;
   onSelectSession: (id: string) => void;
   onCreateSession: () => void;
   onDeleteSession: (id: string) => void;
@@ -71,15 +70,6 @@ interface TopBarProps {
 export function TopBar({
   session,
   sessions,
-  isListening,
-  micLevel,
-  isTranscribing,
-  isDemoRunning,
-  speechMessage,
-  speechProgress,
-  speechElapsedSec,
-  mapperBusy,
-  mapperMessage,
   onSelectSession,
   onCreateSession,
   onDeleteSession,
@@ -101,6 +91,9 @@ export function TopBar({
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const isListening = useListening();
+  const isTranscribing = useTranscribing(session?.id);
+  const isDemoRunning = useDemoRunning(session?.id);
 
   const commitTitle = () => {
     setEditingTitle(false);
@@ -185,83 +178,7 @@ export function TopBar({
           </Menu>
         </div>
 
-        {/* Live Status Pill (visible on all screens; shows determinate or indeterminate progress) */}
-        {(isListening || isTranscribing || isDemoRunning || mapperBusy) && (() => {
-          const showingMapper = Boolean(mapperBusy && mapperMessage);
-          const statusLabel = showingMapper
-            ? mapperMessage!
-            : speechMessage ||
-              (isListening
-                ? "Listening…"
-                : isDemoRunning
-                  ? "Live demo…"
-                  : "Transcribing…");
-          const determinatePct =
-            !showingMapper && speechProgress !== undefined
-              ? Math.min(100, Math.max(0, Math.round(speechProgress * 100)))
-              : null;
-          const showProgressBar = determinatePct !== null || isTranscribing;
-
-          return (
-            <div className="flex flex-col gap-1 px-2.5 py-1 rounded-xl bg-stone-100 border border-stone-200 text-xs text-stone-700">
-              <div className="flex items-center gap-2">
-                {isTranscribing || mapperBusy ? (
-                  <Loader2 className="w-3 h-3 text-blue-600 animate-spin shrink-0" />
-                ) : (
-                  <span
-                    className={`w-2 h-2 rounded-full shrink-0 ${
-                      isListening
-                        ? "bg-rose-500 animate-pulse"
-                        : "bg-amber-500 animate-pulse"
-                    }`}
-                  />
-                )}
-                <Tooltip content={statusLabel}>
-                  <span className="truncate max-w-[140px] sm:max-w-[260px]">
-                    {statusLabel}
-                  </span>
-                </Tooltip>
-                {!showingMapper &&
-                  isTranscribing &&
-                  determinatePct === null &&
-                  (speechElapsedSec ?? 0) > 0 && (
-                    <span className="shrink-0 font-mono-code text-[11px] text-stone-500 tabular-nums">
-                      {formatTime(speechElapsedSec!)}
-                    </span>
-                  )}
-                {isTranscribing && (
-                  <Tooltip content="Stop processing audio and keep everything mapped so far">
-                    <button
-                      type="button"
-                      onClick={onStopTranscribing}
-                      className="cursor-pointer ml-0.5 px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700 hover:bg-rose-200 text-[10px] font-semibold shrink-0"
-                    >
-                      Stop
-                    </button>
-                  </Tooltip>
-                )}
-              </div>
-              {showProgressBar && (
-                <div
-                  className="h-1 w-full rounded-full bg-stone-200 overflow-hidden"
-                  role="progressbar"
-                  aria-valuenow={determinatePct ?? undefined}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                >
-                  {determinatePct !== null ? (
-                    <div
-                      className="h-full bg-blue-500 rounded-full transition-all duration-300"
-                      style={{ width: `${determinatePct}%` }}
-                    />
-                  ) : (
-                    <div className="h-full w-2/5 bg-blue-500 rounded-full animate-progress-indeterminate" />
-                  )}
-                </div>
-              )}
-            </div>
-          );
-        })()}
+        <LiveStatusPill sessionId={session?.id} onStop={onStopTranscribing} />
       </div>
 
       {/* Right: Primary Controls */}
@@ -282,17 +199,7 @@ export function TopBar({
               <>
                 <MicOff className="w-3.5 h-3.5" />
                 <span>Stop Mic</span>
-                <span className="flex items-end gap-0.5 h-3 ml-0.5">
-                  {[0.3, 0.65, 1].map((t, idx) => (
-                    <span
-                      key={idx}
-                      className="w-0.5 rounded-full bg-white/90 transition-all duration-75"
-                      style={{
-                        height: `${Math.max(25, Math.min(100, micLevel * 100 * (0.7 + t * 0.6)))}%`,
-                      }}
-                    />
-                  ))}
-                </span>
+                <MicBars />
               </>
             ) : (
               <>
@@ -513,5 +420,115 @@ export function TopBar({
         </Tooltip>
       </div>
     </header>
+  );
+}
+
+/** Status text and the elapsed clock. Subscribes on its own so a progress tick doesn't render the map. */
+function LiveStatusPill({
+  sessionId,
+  onStop,
+}: {
+  sessionId?: string;
+  onStop: () => void;
+}) {
+  const status = useSpeechStatus(sessionId);
+  const isListening = useListening();
+  const elapsed = useSpeechElapsed(status);
+  const { isTranscribing, isDemoRunning, mapperBusy, mapperMessage, speechMessage, speechProgress } =
+    status;
+  if (!isListening && !isTranscribing && !isDemoRunning && !mapperBusy) return null;
+
+  const showingMapper = Boolean(mapperBusy && mapperMessage);
+  const statusLabel = showingMapper
+    ? mapperMessage!
+    : speechMessage ||
+      (isListening ? "Listening…" : isDemoRunning ? "Live demo…" : "Transcribing…");
+  const determinatePct =
+    !showingMapper && speechProgress !== undefined
+      ? Math.min(100, Math.max(0, Math.round(speechProgress * 100)))
+      : null;
+  const showProgressBar = determinatePct !== null || isTranscribing;
+
+  return (
+    <div className="flex flex-col gap-1 px-2.5 py-1 rounded-xl bg-stone-100 border border-stone-200 text-xs text-stone-700">
+      <div className="flex items-center gap-2">
+        {isTranscribing || mapperBusy ? (
+          <Loader2 className="w-3 h-3 text-blue-600 animate-spin shrink-0" />
+        ) : (
+          <span
+            className={`w-2 h-2 rounded-full shrink-0 ${
+              isListening ? "bg-rose-500 animate-pulse" : "bg-amber-500 animate-pulse"
+            }`}
+          />
+        )}
+        <Tooltip content={statusLabel}>
+          <span className="truncate max-w-[140px] sm:max-w-[260px]">{statusLabel}</span>
+        </Tooltip>
+        {!showingMapper && isTranscribing && determinatePct === null && elapsed > 0 && (
+          <span className="shrink-0 font-mono-code text-[11px] text-stone-500 tabular-nums">
+            {formatTime(elapsed)}
+          </span>
+        )}
+        {isTranscribing && (
+          <Tooltip content="Stop processing audio and keep everything mapped so far">
+            <button
+              type="button"
+              onClick={onStop}
+              className="cursor-pointer ml-0.5 px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700 hover:bg-rose-200 text-[10px] font-semibold shrink-0"
+            >
+              Stop
+            </button>
+          </Tooltip>
+        )}
+      </div>
+      {showProgressBar && (
+        <div
+          className="h-1 w-full rounded-full bg-stone-200 overflow-hidden"
+          role="progressbar"
+          aria-valuenow={determinatePct ?? undefined}
+          aria-valuemin={0}
+          aria-valuemax={100}
+        >
+          {determinatePct !== null ? (
+            <div
+              className="h-full bg-blue-500 rounded-full transition-all duration-300"
+              style={{ width: `${determinatePct}%` }}
+            />
+          ) : (
+            <div className="h-full w-2/5 bg-blue-500 rounded-full animate-progress-indeterminate" />
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Three bars whose height follows the mic. DOM updates only — no React render per sample. */
+function MicBars() {
+  const refs = useRef<(HTMLSpanElement | null)[]>([]);
+  useEffect(() => {
+    return subscribeMicLevel((level) => {
+      for (let i = 0; i < refs.current.length; i++) {
+        const el = refs.current[i];
+        const t = [0.3, 0.65, 1][i] ?? 1;
+        if (el) {
+          el.style.height = `${Math.max(25, Math.min(100, level * 100 * (0.7 + t * 0.6)))}%`;
+        }
+      }
+    });
+  }, []);
+  return (
+    <span className="flex items-end gap-0.5 h-3 ml-0.5">
+      {[0, 1, 2].map((i) => (
+        <span
+          key={i}
+          ref={(el) => {
+            refs.current[i] = el;
+          }}
+          className="w-0.5 rounded-full bg-white/90"
+          style={{ height: "25%" }}
+        />
+      ))}
+    </span>
   );
 }

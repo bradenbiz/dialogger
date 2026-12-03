@@ -8,15 +8,15 @@ import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { defineHandler, defineRouteMeta } from "nitro";
 import { encodePlayableMp3 } from "../../../../lib/youtube";
 import { fail, getSessionParam, readFormData, startInBackground } from "../../../../lib/http";
+import { finishBatchTranscript } from "../../../../lib/diarized-ingest";
 import {
   finishTranscribeJob,
   isCurrentJob,
-  mapAddedTurnsInChunks,
   reportJobError,
   startTranscribeJob,
 } from "../../../../lib/jobs";
 import { speechEngine } from "../../../../lib/speech";
-import { createDiarizationWindowContext, sessionStore } from "../../../../lib/store";
+import { sessionStore } from "../../../../lib/store";
 import { voiceBank } from "../../../../lib/voicebank";
 
 const UPLOAD_DIR = path.join(os.tmpdir(), "dialogger-uploads");
@@ -222,50 +222,10 @@ export default defineHandler(async (event) => {
       }
 
       if (!playableDur && result.duration > 0) {
-        sessionStore.setSessionAudio(session.id, {
-          filename: audioFilename,
-          mimeType: "audio/mpeg",
-          durationSec: result.duration,
-          sourceTitle: uploadedFile.originalname || "Uploaded Audio",
-        });
+        sessionStore.updateAudioDuration(session.id, result.duration);
       }
 
-      const uploadWindowCtx = createDiarizationWindowContext(result.slotNames);
-      const added = sessionStore.appendTurns(
-        session.id,
-        result.turns.map((t) => ({
-          speakerChannel: t.speakerChannel,
-          speakerName: t.speakerName,
-          text: t.text,
-          startSec: t.startSec,
-          endSec: t.endSec,
-          overlap: t.overlap,
-          overlapWith: t.overlapWithChannels.map((c) => `speaker_${c}`),
-          words: t.words,
-          source: "file" as const,
-        })),
-        uploadWindowCtx
-      );
-      result.turns.forEach((t, idx) => {
-        if (t.speakerName && added[idx]) {
-          sessionStore.markSpeakerVoiceEnrolled(
-            session.id,
-            added[idx].speakerId,
-            true
-          );
-        }
-      });
-
-      if (isCurrentJob(session.id, abortController)) {
-        sessionStore.broadcast(session.id, {
-          type: "speech.status",
-          state: "idle",
-        });
-      }
-
-      if (autoMap && added.length > 0 && isCurrentJob(session.id, abortController)) {
-        await mapAddedTurnsInChunks(session.id, abortController, added.map((t) => t.id));
-      }
+      await finishBatchTranscript(session.id, abortController, result, autoMap);
     } catch (err) {
       if (abortController.signal.aborted) return;
       reportJobError(session.id, abortController, err);

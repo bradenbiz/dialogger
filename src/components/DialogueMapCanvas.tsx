@@ -56,7 +56,12 @@ export function DialogueMapCanvas({
   onOpenYouTube,
 }: DialogueMapCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const [transform, setTransform] = useState({ x: 40, y: 40, scale: 1 });
+  // Pan and zoom write the plane's transform directly. Putting it in React state
+  // re-rendered every node card on each pointer and wheel event.
+  const transformRef = useRef({ x: 40, y: 40, scale: 1 });
+  const planeRef = useRef<HTMLDivElement>(null);
+  const zoomSink = useRef<(scale: number) => void>(() => {});
+  const zoomFrame = useRef(0);
   const [followLive, setFollowLive] = useState(true);
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(new Set());
   const dragRef = useRef<{
@@ -111,6 +116,37 @@ export function DialogueMapCanvas({
     return matched;
   }, [lens, activeSpeakerFilter, highlightedNodeIds, stats, session.nodes]);
 
+  const bindPlane = useCallback((el: HTMLDivElement | null) => {
+    planeRef.current = el;
+    if (!el) return;
+    const t = transformRef.current;
+    el.style.transformOrigin = "0 0";
+    el.style.transform = `translate(${t.x}px, ${t.y}px) scale(${t.scale})`;
+  }, []);
+
+  const paintTransform = useCallback((animate: boolean) => {
+    const el = planeRef.current;
+    const t = transformRef.current;
+    if (el) {
+      el.style.transition = animate ? "transform 150ms ease-out" : "none";
+      el.style.transform = `translate(${t.x}px, ${t.y}px) scale(${t.scale})`;
+    }
+    if (zoomFrame.current) return;
+    zoomFrame.current = requestAnimationFrame(() => {
+      zoomFrame.current = 0;
+      zoomSink.current(transformRef.current.scale);
+    });
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (!zoomFrame.current) return;
+      cancelAnimationFrame(zoomFrame.current);
+      zoomFrame.current = 0;
+    },
+    []
+  );
+
   const fitView = useCallback(() => {
     const el = containerRef.current;
     if (!el || layout.nodes.length === 0) return;
@@ -120,8 +156,9 @@ export function DialogueMapCanvas({
     const scale = Math.max(0.35, Math.min(1.05, Math.min(scaleX, scaleY)));
     const x = (rect.width - layout.bounds.width * scale) / 2;
     const y = (rect.height - layout.bounds.height * scale) / 2;
-    setTransform({ x, y, scale });
-  }, [layout.bounds, layout.nodes.length]);
+    transformRef.current = { x, y, scale };
+    paintTransform(true);
+  }, [layout.bounds, layout.nodes.length, paintTransform]);
 
   const panToNode = useCallback(
     (nodeId: string) => {
@@ -129,13 +166,15 @@ export function DialogueMapCanvas({
       const target = layout.nodes.find((p) => p.node.id === nodeId);
       if (!el || !target) return;
       const rect = el.getBoundingClientRect();
-      setTransform((prev) => ({
+      const prev = transformRef.current;
+      transformRef.current = {
         ...prev,
         x: rect.width / 2 - (target.x + target.width / 2) * prev.scale,
         y: rect.height / 2 - (target.y + target.height / 2) * prev.scale,
-      }));
+      };
+      paintTransform(true);
     },
-    [layout.nodes]
+    [layout.nodes, paintTransform]
   );
 
   // Auto-fit when a new map starts or grows significantly while Follow Live is active
@@ -167,15 +206,15 @@ export function DialogueMapCanvas({
 
     if (e.ctrlKey || e.metaKey || Math.abs(e.deltaY) > 0) {
       const zoomFactor = e.deltaY < 0 ? 1.09 : 0.92;
-      setTransform((prev) => {
-        const nextScale = Math.max(0.25, Math.min(2, prev.scale * zoomFactor));
-        const ratio = nextScale / prev.scale;
-        return {
-          scale: nextScale,
-          x: mouseX - (mouseX - prev.x) * ratio,
-          y: mouseY - (mouseY - prev.y) * ratio,
-        };
-      });
+      const prev = transformRef.current;
+      const nextScale = Math.max(0.25, Math.min(2, prev.scale * zoomFactor));
+      const ratio = nextScale / prev.scale;
+      transformRef.current = {
+        scale: nextScale,
+        x: mouseX - (mouseX - prev.x) * ratio,
+        y: mouseY - (mouseY - prev.y) * ratio,
+      };
+      paintTransform(false);
     }
   };
 
@@ -195,8 +234,8 @@ export function DialogueMapCanvas({
       dragging: true,
       startX: e.clientX,
       startY: e.clientY,
-      origX: transform.x,
-      origY: transform.y,
+      origX: transformRef.current.x,
+      origY: transformRef.current.y,
     };
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   };
@@ -205,11 +244,12 @@ export function DialogueMapCanvas({
     if (!dragRef.current.dragging) return;
     const dx = e.clientX - dragRef.current.startX;
     const dy = e.clientY - dragRef.current.startY;
-    setTransform((prev) => ({
-      ...prev,
+    transformRef.current = {
+      ...transformRef.current,
       x: dragRef.current.origX + dx,
       y: dragRef.current.origY + dy,
-    }));
+    };
+    paintTransform(false);
   };
 
   const handlePointerUp = () => {
@@ -300,13 +340,12 @@ export function DialogueMapCanvas({
       ) : (
         /* Transformed Spatial Plane */
         <div
+          ref={bindPlane}
           style={{
-            transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.scale})`,
-            transformOrigin: "0 0",
             width: layout.bounds.width,
             height: layout.bounds.height,
           }}
-          className="relative transition-transform duration-150 ease-out will-change-transform"
+          className="relative will-change-transform"
         >
           {/* SVG Edges & Cross-Links Layer */}
           <svg
@@ -457,23 +496,29 @@ export function DialogueMapCanvas({
         <Tooltip content="Zoom out" label>
           <button
             type="button"
-            onClick={() =>
-              setTransform((t) => ({ ...t, scale: Math.max(0.25, t.scale / 1.15) }))
-            }
+            onClick={() => {
+              transformRef.current = {
+                ...transformRef.current,
+                scale: Math.max(0.25, transformRef.current.scale / 1.15),
+              };
+              paintTransform(false);
+            }}
             className="cursor-pointer p-1.5 rounded-lg text-stone-600 hover:bg-stone-100"
           >
             <Minus className="w-3.5 h-3.5" />
           </button>
         </Tooltip>
-        <span className="text-[11px] font-mono-code text-stone-500 w-10 text-center">
-          {Math.round(transform.scale * 100)}%
-        </span>
+        <ZoomReadout sink={zoomSink} />
         <Tooltip content="Zoom in" label>
           <button
             type="button"
-            onClick={() =>
-              setTransform((t) => ({ ...t, scale: Math.min(2, t.scale * 1.15) }))
-            }
+            onClick={() => {
+              transformRef.current = {
+                ...transformRef.current,
+                scale: Math.min(2, transformRef.current.scale * 1.15),
+              };
+              paintTransform(false);
+            }}
             className="cursor-pointer p-1.5 rounded-lg text-stone-600 hover:bg-stone-100"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -644,5 +689,20 @@ function IBISNodeCard({
         })}
       </div>
     </div>
+  );
+}
+
+function ZoomReadout({ sink }: { sink: { current: (scale: number) => void } }) {
+  const [scale, setScale] = useState(1);
+  useEffect(() => {
+    sink.current = setScale;
+    return () => {
+      sink.current = () => {};
+    };
+  }, [sink]);
+  return (
+    <span className="text-[11px] font-mono-code text-stone-500 w-10 text-center">
+      {Math.round(scale * 100)}%
+    </span>
   );
 }

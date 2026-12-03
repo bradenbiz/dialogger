@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { defineHandler, defineRouteMeta } from "nitro";
 import { TranscribeSavedAudioRequestSchema } from "../../../../../shared/schemas/contracts";
 import { fail, getSessionParam, parseBody, startInBackground } from "../../../../lib/http";
+import { diarizedStreamHandlers } from "../../../../lib/diarized-ingest";
 import {
   broadcastJobIdle,
   finishTranscribeJob,
@@ -15,12 +16,7 @@ import {
   startTranscribeJob,
 } from "../../../../lib/jobs";
 import { speechEngine } from "../../../../lib/speech";
-import {
-  createDiarizationWindowContext,
-  sessionStore,
-  type DiarizationWindowContext,
-} from "../../../../lib/store";
-import { voiceBank } from "../../../../lib/voicebank";
+import { sessionStore } from "../../../../lib/store";
 
 defineRouteMeta({
   openAPI: {
@@ -194,91 +190,16 @@ export default defineHandler(async (event) => {
         message: `Live streaming saved audio (${asrModel} + ${diarizationModel})…`,
       });
 
-      const savedAudioWindowContexts = new Map<number, DiarizationWindowContext>();
-      const streamRes = await speechEngine.streamTranscribeAndDiarizeFile(
-        inputForStream,
-        {
-          asrModel,
-          diarizationModel,
-          signal: abortController.signal,
-          getVoiceSeeds: () => {
-            const cur = sessionStore.getSession(session.id);
-            return voiceBank.getSeeds(
-              cur ? cur.speakers.map((s) => s.name) : []
-            );
-          },
-          onStatus: (message) => {
-            if (!isCurrentJob(session.id, abortController)) return;
-            sessionStore.broadcast(session.id, {
-              type: "speech.status",
-              state: "transcribing",
-              message,
-            });
-          },
-          onPartial: (text) => {
-            if (!isCurrentJob(session.id, abortController)) return;
-            sessionStore.broadcast(session.id, {
-              type: "transcript.partial",
-              text,
-              timestamp: new Date().toISOString(),
-            });
-          },
-          onProgress: (processedSec, totalSec) => {
-            if (!isCurrentJob(session.id, abortController)) return;
-            const absNow = startSec + processedSec;
-            const absTotal = startSec + totalSec;
-            const fraction =
-              totalSec > 0 ? Math.min(1, Math.max(0, processedSec / totalSec)) : 0;
-            const pct = Math.round(fraction * 100);
-            sessionStore.broadcast(session.id, {
-              type: "speech.status",
-              state: "transcribing",
-              message: `Live diarizing ${Math.floor(absNow / 60)}:${String(Math.floor(absNow % 60)).padStart(2, "0")} / ${Math.floor(absTotal / 60)}:${String(Math.floor(absTotal % 60)).padStart(2, "0")} (${pct}%)`,
-              progress: fraction,
-            });
-          },
-          onTurns: (turns, _sec, windowInfo) => {
-            if (!isCurrentJob(session.id, abortController)) return;
-            const winKey = windowInfo?.windowIndex ?? 0;
-            let winCtx = savedAudioWindowContexts.get(winKey);
-            if (!winCtx) {
-              winCtx = createDiarizationWindowContext(windowInfo?.slotNames);
-              savedAudioWindowContexts.set(winKey, winCtx);
-            }
-            const added = sessionStore.appendTurns(
-              session.id,
-              turns.map((t) => ({
-                speakerChannel: t.speakerChannel,
-                speakerName: t.speakerName,
-                text: t.text,
-                startSec: Number((t.startSec + startSec).toFixed(2)),
-                endSec: Number((t.endSec + startSec).toFixed(2)),
-                overlap: t.overlap,
-                overlapWith: t.overlapWithChannels.map((c) => `speaker_${c}`),
-                words: t.words?.map((w) => ({
-                  ...w,
-                  start: Number((w.start + startSec).toFixed(2)),
-                  end: Number((w.end + startSec).toFixed(2)),
-                })),
-                source: "file" as const,
-              })),
-              winCtx
-            );
-            turns.forEach((t, idx) => {
-              if (t.speakerName && added[idx]) {
-                sessionStore.markSpeakerVoiceEnrolled(
-                  session.id,
-                  added[idx].speakerId,
-                  true
-                );
-              }
-            });
-            if (autoMap && added.length > 0) {
-              void runAutoMap(session.id);
-            }
-          },
-        }
-      );
+      const streamRes = await speechEngine.streamTranscribeAndDiarizeFile(inputForStream, {
+        asrModel,
+        diarizationModel,
+        ...diarizedStreamHandlers({
+          sessionId: session.id,
+          ctrl: abortController,
+          offsetSec: startSec,
+          autoMap,
+        }),
+      });
 
       if (isCurrentJob(session.id, abortController)) {
         broadcastJobIdle(session.id);
