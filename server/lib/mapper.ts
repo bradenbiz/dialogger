@@ -1,4 +1,6 @@
 import { execFile, execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import { promisify } from "node:util";
 import crypto from "node:crypto";
 import {
@@ -9,10 +11,20 @@ import {
   type IBISOpBatch,
   type TranscriptTurn,
 } from "../../shared/schemas/models";
+import type { LocalModelsResponse } from "../../shared/schemas/contracts";
 import type { MapperConfigInfo } from "../../shared/schemas/events";
 import {
+  isLocalHttpUrl,
+  MAPPER_MODES,
+  MAPPER_PROVIDERS,
+} from "../../shared/mapper-options";
+import {
   CONKLIN_DIALOGUE_MAPPING_SYSTEM_PROMPT,
+  TRANSCRIPT_FIX_SYSTEM_PROMPT,
+  TRANSCRIPT_SPEAKER_AUDIT_SYSTEM_PROMPT,
   buildMappingUserPrompt,
+  buildTranscriptFixUserPrompt,
+  buildTranscriptSpeakerAuditUserPrompt,
 } from "./prompt";
 import { z } from "zod";
 
@@ -64,6 +76,72 @@ const LLMResponseSchema = z.object({
   ops: z.array(IBISMapOpSchema).default([]),
 });
 
+export interface TranscriptFixGroup {
+  turnIds: string[];
+  speakerId?: string;
+  text?: string;
+}
+
+const TranscriptFixResponseSchema = z.object({
+  summary: z.string().optional(),
+  reassignments: z
+    .array(
+      z.object({
+        turnId: z.string().min(1),
+        speakerId: z.string().min(1),
+      })
+    )
+    .default([]),
+});
+
+const SpeakerAuditResponseSchema = z.object({
+  singleSpeaker: z.boolean().default(false),
+  speakerId: z.string().nullable().optional(),
+  summary: z.string().optional(),
+});
+
+function joinTurnTexts(texts: string[]): string {
+  return texts
+    .map((t) => t.trim())
+    .filter(Boolean)
+    .join(" ")
+    .replace(/\s+([,.;:!?])/g, "$1")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+/**
+ * Applies optional speaker reassignments and deterministically merges every run
+ * of consecutive turns sharing the same speakerId into one formatted turn group.
+ */
+export function mergeConsecutiveSpeakerTurns(
+  turns: TranscriptTurn[],
+  reassignments: ReadonlyMap<string, string> = new Map(),
+  validSpeakerIds?: ReadonlySet<string>
+): TranscriptFixGroup[] {
+  const groups: TranscriptFixGroup[] = [];
+  for (const turn of turns) {
+    const proposed = reassignments.get(turn.id);
+    const speakerId =
+      proposed && (!validSpeakerIds || validSpeakerIds.has(proposed))
+        ? proposed
+        : turn.speakerId;
+
+    const prev = groups[groups.length - 1];
+    if (prev && prev.speakerId === speakerId) {
+      prev.turnIds.push(turn.id);
+      prev.text = joinTurnTexts([prev.text ?? "", turn.text]);
+    } else {
+      groups.push({
+        turnIds: [turn.id],
+        speakerId,
+        text: turn.text.trim(),
+      });
+    }
+  }
+  return groups;
+}
+
 export interface RuntimeMapperConfig {
   mode: "llm" | "heuristic" | "agent-only";
   provider:
@@ -88,16 +166,30 @@ function commandExists(cmd: string): boolean {
 
 const HAS_CLAUDE_CLI = commandExists("claude");
 const HAS_CODEX_CLI = commandExists("codex");
+const DEFAULT_DATA_DIR =
+  process.env.DIALOGGER_DATA_DIR || path.resolve(process.cwd(), ".dialogger-data");
 
-function detectInitialConfig(): RuntimeMapperConfig {
-  const anthropicKey = process.env.ANTHROPIC_API_KEY || "";
-  const openaiKey = process.env.OPENAI_API_KEY || "";
-  const xaiKey = process.env.XAI_API_KEY || "";
-  const explicitProvider = process.env.DIALOGGER_LLM_PROVIDER as
+export function detectInitialConfig(
+  env: NodeJS.ProcessEnv = process.env
+): RuntimeMapperConfig {
+  const anthropicKey = env.ANTHROPIC_API_KEY || "";
+  const openaiKey = env.OPENAI_API_KEY || "";
+  const xaiKey = env.XAI_API_KEY || "";
+  const explicitProvider = env.DIALOGGER_LLM_PROVIDER as
     | RuntimeMapperConfig["provider"]
     | undefined;
-  const explicitBaseUrl = process.env.DIALOGGER_LLM_BASE_URL || "";
-  const explicitModel = process.env.DIALOGGER_LLM_MODEL || "";
+  const explicitBaseUrl = env.DIALOGGER_LLM_BASE_URL || "";
+  const explicitModel = env.DIALOGGER_LLM_MODEL || "";
+
+  if (explicitProvider === "heuristic") {
+    return {
+      mode: "heuristic",
+      provider: "heuristic",
+      baseUrl: explicitBaseUrl || "https://api.openai.com/v1",
+      model: explicitModel || "gpt-4.1-mini",
+      apiKey: "",
+    };
+  }
 
   // Prefer Claude Code CLI (Sonnet via existing subscription — smarter than gpt-4.1-mini, $0 extra API cost!)
   if (
@@ -127,42 +219,67 @@ function detectInitialConfig(): RuntimeMapperConfig {
   }
 
   if (explicitProvider === "anthropic" || (!explicitProvider && anthropicKey)) {
+    const baseUrl = explicitBaseUrl || "https://api.anthropic.com/v1";
+    const apiKey = resolveEnvKeyForDestination("anthropic", baseUrl, env);
     return {
-      mode: anthropicKey ? "llm" : "heuristic",
+      mode: apiKey ? "llm" : "heuristic",
       provider: "anthropic",
-      baseUrl: explicitBaseUrl || "https://api.anthropic.com/v1",
+      baseUrl,
       model: explicitModel || "claude-sonnet-4-5",
-      apiKey: anthropicKey,
+      apiKey,
     };
   }
 
-  if (openaiKey) {
+  if (explicitProvider === "openai-compatible") {
+    const baseUrl =
+      explicitBaseUrl ||
+      (openaiKey
+        ? "https://api.openai.com/v1"
+        : xaiKey
+          ? "https://api.x.ai/v1"
+          : "https://api.openai.com/v1");
+    const apiKey = resolveEnvKeyForDestination("openai-compatible", baseUrl, env);
+    const defaultModel =
+      baseUrl.includes("api.x.ai") ? "grok-3-mini" : "gpt-4.1-mini";
     return {
-      mode: "llm",
+      mode: apiKey || isLocalHttpUrl(baseUrl) ? "llm" : "heuristic",
       provider: "openai-compatible",
-      baseUrl: explicitBaseUrl || "https://api.openai.com/v1",
-      model: explicitModel || "gpt-4.1-mini",
-      apiKey: openaiKey,
+      baseUrl,
+      model: explicitModel || defaultModel,
+      apiKey,
     };
   }
 
-  if (xaiKey) {
-    return {
-      mode: "llm",
-      provider: "openai-compatible",
-      baseUrl: explicitBaseUrl || "https://api.x.ai/v1",
-      model: explicitModel || "grok-3-mini",
-      apiKey: xaiKey,
-    };
-  }
-
-  if (explicitBaseUrl && explicitModel) {
+  if (!explicitProvider && explicitBaseUrl && explicitModel) {
+    const apiKey = resolveEnvKeyForDestination("openai-compatible", explicitBaseUrl, env);
     return {
       mode: "llm",
       provider: "openai-compatible",
       baseUrl: explicitBaseUrl,
       model: explicitModel,
-      apiKey: "",
+      apiKey,
+    };
+  }
+
+  if (!explicitProvider && openaiKey) {
+    const baseUrl = explicitBaseUrl || "https://api.openai.com/v1";
+    return {
+      mode: "llm",
+      provider: "openai-compatible",
+      baseUrl,
+      model: explicitModel || "gpt-4.1-mini",
+      apiKey: resolveEnvKeyForDestination("openai-compatible", baseUrl, env),
+    };
+  }
+
+  if (!explicitProvider && xaiKey) {
+    const baseUrl = explicitBaseUrl || "https://api.x.ai/v1";
+    return {
+      mode: "llm",
+      provider: "openai-compatible",
+      baseUrl,
+      model: explicitModel || "grok-3-mini",
+      apiKey: resolveEnvKeyForDestination("openai-compatible", baseUrl, env),
     };
   }
 
@@ -175,8 +292,74 @@ function detectInitialConfig(): RuntimeMapperConfig {
   };
 }
 
+const VALID_MODES = new Set<string>(MAPPER_MODES);
+const VALID_PROVIDERS = new Set<string>(MAPPER_PROVIDERS);
+
 export class DialogueMapperEngine {
-  private config: RuntimeMapperConfig = detectInitialConfig();
+  private readonly dataDir: string;
+  private readonly configFile: string;
+  private config: RuntimeMapperConfig;
+
+  constructor(dataDir?: string, env: NodeJS.ProcessEnv = process.env) {
+    this.dataDir = dataDir ? path.resolve(dataDir) : DEFAULT_DATA_DIR;
+    this.configFile = path.join(this.dataDir, "mapper-config.json");
+    this.config = this.loadPersistedConfig(env) ?? detectInitialConfig(env);
+  }
+
+  private loadPersistedConfig(
+    env: NodeJS.ProcessEnv
+  ): RuntimeMapperConfig | null {
+    try {
+      if (!fs.existsSync(this.configFile)) return null;
+      const raw = JSON.parse(fs.readFileSync(this.configFile, "utf8")) as Record<
+        string,
+        unknown
+      >;
+      if (
+        typeof raw?.mode !== "string" ||
+        !VALID_MODES.has(raw.mode) ||
+        typeof raw?.provider !== "string" ||
+        !VALID_PROVIDERS.has(raw.provider) ||
+        typeof raw?.baseUrl !== "string" ||
+        typeof raw?.model !== "string"
+      ) {
+        return null;
+      }
+      const mode = raw.mode as RuntimeMapperConfig["mode"];
+      const provider = raw.provider as RuntimeMapperConfig["provider"];
+      const baseUrl = raw.baseUrl.trim();
+      const model = raw.model.trim();
+      return {
+        mode,
+        provider,
+        baseUrl,
+        model,
+        // Never read API keys from disk; re-bind strictly from destination-matched env vars.
+        apiKey: resolveEnvKeyForDestination(provider, baseUrl, env),
+      };
+    } catch (err) {
+      console.warn("[mapper] Failed to load persisted mapper config:", err);
+      return null;
+    }
+  }
+
+  private persistConfig(): void {
+    try {
+      fs.mkdirSync(this.dataDir, { recursive: true });
+      // Persist only non-secret config; runtime API keys stay in memory only.
+      const payload = {
+        mode: this.config.mode,
+        provider: this.config.provider,
+        baseUrl: this.config.baseUrl,
+        model: this.config.model,
+      };
+      const tmp = `${this.configFile}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), "utf8");
+      fs.renameSync(tmp, this.configFile);
+    } catch (err) {
+      console.warn("[mapper] Failed to persist mapper config:", err);
+    }
+  }
 
   getPublicConfig(): MapperConfigInfo {
     return {
@@ -218,7 +401,18 @@ export class DialogueMapperEngine {
     } else if (destinationChanged) {
       this.config.apiKey = resolveEnvKeyForDestination(nextProvider, nextBaseUrl);
     }
+    this.persistConfig();
     return this.getPublicConfig();
+  }
+
+  canRunLLM(): boolean {
+    if (this.config.mode !== "llm" || this.config.provider === "heuristic") {
+      return false;
+    }
+    const isCli =
+      this.config.provider === "claude-cli" ||
+      this.config.provider === "codex-cli";
+    return isCli || Boolean(this.config.apiKey) || isLocalHttpUrl(this.config.baseUrl);
   }
 
   async analyzeTurns(
@@ -243,38 +437,216 @@ export class DialogueMapperEngine {
       };
     }
 
-    if (this.config.mode === "llm" && this.config.provider !== "heuristic") {
-      const isCli =
-        this.config.provider === "claude-cli" ||
-        this.config.provider === "codex-cli";
-      const isLocalHttp = isLocalHttpUrl(this.config.baseUrl);
-
-      if (isCli || this.config.apiKey || isLocalHttp) {
-        try {
-          return await this.runLLMMapper(session, turns);
-        } catch (err) {
-          const reason = err instanceof Error ? err.message : String(err);
-          console.warn(
-            `[mapper] ${this.config.provider} (${this.config.model}) failed, falling back to heuristic mapper: ${reason}`
-          );
-          return {
-            ...this.runHeuristicMapper(session, turns),
-            fallbackReason: `${reason.replace(/\.?\s*$/, ".")} Mapped with the built-in heuristic instead.`,
-          };
-        }
+    if (this.canRunLLM()) {
+      try {
+        return await this.runLLMMapper(session, turns);
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        console.warn(
+          `[mapper] ${this.config.provider} (${this.config.model}) failed, falling back to heuristic mapper: ${reason}`
+        );
+        return {
+          ...this.runHeuristicMapper(session, turns),
+          fallbackReason: `${reason.replace(/\.?\s*$/, ".")} Mapped with the built-in heuristic instead.`,
+        };
       }
     }
 
     return this.runHeuristicMapper(session, turns);
   }
 
-  private async runLLMMapper(
+  /**
+   * Analyzes a single transcript window via the configured LLM and returns only
+   * validated `turnId -> speakerId` diarization reassignments.
+   */
+  async detectDiarizationFixesForWindow(
     session: DialogueSession,
-    turns: TranscriptTurn[]
-  ): Promise<IBISOpBatch> {
-    const userPrompt = buildMappingUserPrompt(session, turns);
-    let rawText = "";
+    slice: TranscriptTurn[],
+    signal?: AbortSignal
+  ): Promise<{ summary?: string; reassignments: Map<string, string> }> {
+    const validSpeakerIds = new Set(session.speakers.map((s) => s.id));
+    const reassignments = new Map<string, string>();
+    if (!this.canRunLLM() || slice.length < 2) {
+      return { reassignments };
+    }
+    const windowSpeakers = new Set(slice.map((t) => t.speakerId));
+    if (windowSpeakers.size < 2) {
+      return { reassignments };
+    }
 
+    const userPrompt = buildTranscriptFixUserPrompt(session, slice);
+    const rawText = await this.callLLM(
+      TRANSCRIPT_FIX_SYSTEM_PROMPT,
+      userPrompt,
+      1200,
+      signal
+    );
+    const parsed = TranscriptFixResponseSchema.parse(
+      JSON.parse(extractJsonObject(rawText))
+    );
+    const sliceIds = new Set(slice.map((t) => t.id));
+    for (const r of parsed.reassignments) {
+      if (sliceIds.has(r.turnId) && validSpeakerIds.has(r.speakerId)) {
+        reassignments.set(r.turnId, r.speakerId);
+      }
+    }
+    return { summary: parsed.summary, reassignments };
+  }
+
+  /**
+   * Audits the whole transcript once to catch a noisy diarization that split a
+   * single narrator into several speakers. Returns the dominant speaker when the
+   * content is one continuous monologue/voiceover, otherwise `singleSpeaker: false`.
+   */
+  async detectSingleSpeaker(
+    session: DialogueSession,
+    signal?: AbortSignal
+  ): Promise<{ singleSpeaker: boolean; speakerId?: string; summary?: string }> {
+    if (!this.canRunLLM() || session.turns.length < 2) {
+      return { singleSpeaker: false };
+    }
+    const validSpeakerIds = new Set(session.speakers.map((s) => s.id));
+    const userPrompt = buildTranscriptSpeakerAuditUserPrompt(session, session.turns);
+    const rawText = await this.callLLM(
+      TRANSCRIPT_SPEAKER_AUDIT_SYSTEM_PROMPT,
+      userPrompt,
+      1200,
+      signal
+    );
+    const parsed = SpeakerAuditResponseSchema.parse(
+      JSON.parse(extractJsonObject(rawText))
+    );
+    if (!parsed.singleSpeaker) {
+      return { singleSpeaker: false, summary: parsed.summary };
+    }
+
+    // Fall back to the speaker with the most turns when the model names an unknown id.
+    const turnCounts = new Map<string, number>();
+    for (const turn of session.turns) {
+      turnCounts.set(turn.speakerId, (turnCounts.get(turn.speakerId) ?? 0) + 1);
+    }
+    const dominantSpeakerId = [...turnCounts.entries()].sort(
+      (a, b) => b[1] - a[1]
+    )[0]?.[0];
+    const speakerId =
+      parsed.speakerId && validSpeakerIds.has(parsed.speakerId)
+        ? parsed.speakerId
+        : dominantSpeakerId;
+    if (!speakerId) {
+      return { singleSpeaker: false, summary: parsed.summary };
+    }
+    return { singleSpeaker: true, speakerId, summary: parsed.summary };
+  }
+
+  /**
+   * Fixes obvious speaker-diarization glitches via the configured LLM (compact
+   * turnId->speakerId reassignments, no text echoing) and deterministically merges
+   * all consecutive same-speaker turns into clean formatted boxes.
+   */
+  async fixTranscript(
+    session: DialogueSession,
+    options?: {
+      signal?: AbortSignal;
+      onProgress?: (info: {
+        windowStart: number;
+        windowEnd: number;
+        total: number;
+        progress?: number;
+      }) => void;
+    }
+  ): Promise<{ summary: string; groups: TranscriptFixGroup[]; cancelled?: boolean }> {
+    if (session.turns.length < 2) {
+      return {
+        summary: "Transcript has fewer than 2 turns to merge.",
+        groups: session.turns.map((t) => ({
+          turnIds: [t.id],
+          speakerId: t.speakerId,
+          text: t.text,
+        })),
+      };
+    }
+
+    const validSpeakerIds = new Set(session.speakers.map((s) => s.id));
+    const reassignments = new Map<string, string>();
+    const summaries: string[] = [];
+    let cancelled = false;
+
+    // Only need the LLM pass when LLM mode is active and multiple speakers exist to disambiguate
+    if (this.canRunLLM() && session.speakers.length >= 2) {
+      const WINDOW_SIZE = 20;
+      const STEP = 18; // 2-turn overlap so cross-boundary diarization glitches are caught
+      const total = session.turns.length;
+
+      for (let i = 0; i < total; i += STEP) {
+        if (options?.signal?.aborted) {
+          cancelled = true;
+          break;
+        }
+        const slice = session.turns.slice(i, i + WINDOW_SIZE);
+        if (slice.length < 2) break;
+
+        const windowSpeakers = new Set(
+          slice.map((t) => reassignments.get(t.id) ?? t.speakerId)
+        );
+        if (windowSpeakers.size < 2) {
+          if (i + WINDOW_SIZE >= total) break;
+          continue;
+        }
+
+        const windowStart = i + 1;
+        const windowEnd = Math.min(total, i + slice.length);
+        options?.onProgress?.({
+          windowStart,
+          windowEnd,
+          total,
+          progress: total > WINDOW_SIZE ? i / total : undefined,
+        });
+
+        const contextSlice = slice.map((t) => {
+          const reassigned = reassignments.get(t.id);
+          return reassigned ? { ...t, speakerId: reassigned } : t;
+        });
+
+        const res = await this.detectDiarizationFixesForWindow(
+          session,
+          contextSlice,
+          options?.signal
+        );
+        if (res.summary) summaries.push(res.summary);
+        for (const [tid, spk] of res.reassignments) {
+          reassignments.set(tid, spk);
+        }
+
+        if (i + WINDOW_SIZE >= total) break;
+      }
+    }
+
+    const groups = mergeConsecutiveSpeakerTurns(
+      session.turns,
+      reassignments,
+      validSpeakerIds
+    );
+
+    return {
+      summary:
+        summaries[summaries.length - 1] ||
+        `Merged consecutive speaker turns${reassignments.size > 0 ? ` and fixed ${reassignments.size} speaker attribution(s)` : ""}`,
+      groups,
+      ...(cancelled ? { cancelled: true } : {}),
+    };
+  }
+
+  private async callLLM(
+    systemPrompt: string,
+    userPrompt: string,
+    maxTokens = 1800,
+    signal?: AbortSignal
+  ): Promise<string> {
+    // Local reasoning models (Gemma 4, Qwen 3, DeepSeek-R1) can spend 45-120s thinking on CPU/MPS
+    const timeoutMs = isLocalHttpUrl(this.config.baseUrl) ? 180_000 : 90_000;
+    const httpSignal = signal
+      ? AbortSignal.any([AbortSignal.timeout(timeoutMs), signal])
+      : AbortSignal.timeout(timeoutMs);
     if (this.config.provider === "claude-cli") {
       // The prompt goes on stdin: it grows with the session and could exceed argv limits.
       let stdout: string;
@@ -291,7 +663,7 @@ export class DialogueMapperEngine {
             "--output-format",
             "json",
             "--system-prompt",
-            CONKLIN_DIALOGUE_MAPPING_SYSTEM_PROMPT,
+            systemPrompt,
           ],
           userPrompt
         );
@@ -314,9 +686,11 @@ export class DialogueMapperEngine {
           : "";
         throw new Error(`Claude CLI: ${reason}.${signIn}`);
       }
-      rawText = envelope.result;
-    } else if (this.config.provider === "codex-cli") {
-      const combinedPrompt = `${CONKLIN_DIALOGUE_MAPPING_SYSTEM_PROMPT}\n\n---\n\n${userPrompt}`;
+      return envelope.result;
+    }
+
+    if (this.config.provider === "codex-cli") {
+      const combinedPrompt = `${systemPrompt}\n\n---\n\n${userPrompt}`;
       const args = ["exec", "--skip-git-repo-check"];
       if (this.config.model) {
         args.push("--model", this.config.model);
@@ -324,8 +698,10 @@ export class DialogueMapperEngine {
       // `-` makes codex read the whole prompt from stdin (with a prompt argument, piped
       // stdin would be appended as an extra block). Keeps long sessions under argv limits.
       args.push("-");
-      rawText = await runCli("codex", args, combinedPrompt);
-    } else if (this.config.provider === "anthropic") {
+      return runCli("codex", args, combinedPrompt);
+    }
+
+    if (this.config.provider === "anthropic") {
       const url = `${this.config.baseUrl.replace(/\/$/, "")}/messages`;
       const res = await fetch(url, {
         method: "POST",
@@ -336,12 +712,12 @@ export class DialogueMapperEngine {
         },
         body: JSON.stringify({
           model: this.config.model,
-          max_tokens: 1800,
+          max_tokens: maxTokens,
           temperature: 0.2,
-          system: CONKLIN_DIALOGUE_MAPPING_SYSTEM_PROMPT,
+          system: systemPrompt,
           messages: [{ role: "user", content: userPrompt }],
         }),
-        signal: AbortSignal.timeout(45_000),
+        signal: httpSignal,
       });
       if (!res.ok) {
         throw new Error(`Anthropic API HTTP ${res.status}: ${await res.text()}`);
@@ -349,37 +725,65 @@ export class DialogueMapperEngine {
       const data = (await res.json()) as {
         content?: Array<{ type: string; text?: string }>;
       };
-      rawText = data.content?.find((c) => c.type === "text")?.text || "{}";
-    } else {
-      const url = `${this.config.baseUrl.replace(/\/$/, "")}/chat/completions`;
-      const headers: Record<string, string> = {
-        "content-type": "application/json",
-      };
-      if (this.config.apiKey) {
-        headers.authorization = `Bearer ${this.config.apiKey}`;
-      }
-      const res = await fetch(url, {
+      return data.content?.find((c) => c.type === "text")?.text || "{}";
+    }
+
+    const url = `${this.config.baseUrl.replace(/\/$/, "")}/chat/completions`;
+    const headers: Record<string, string> = {
+      "content-type": "application/json",
+    };
+    if (this.config.apiKey) {
+      headers.authorization = `Bearer ${this.config.apiKey}`;
+    }
+    const basePayload = {
+      model: this.config.model,
+      temperature: 0.2,
+      messages: [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: userPrompt },
+      ],
+    };
+    // LM Studio (and several local OpenAI-compatible servers) reject `response_format: { type: "json_object" }`.
+    const sendChat = (includeJsonFormat: boolean) =>
+      fetch(url, {
         method: "POST",
         headers,
-        body: JSON.stringify({
-          model: this.config.model,
-          temperature: 0.2,
-          response_format: { type: "json_object" },
-          messages: [
-            { role: "system", content: CONKLIN_DIALOGUE_MAPPING_SYSTEM_PROMPT },
-            { role: "user", content: userPrompt },
-          ],
-        }),
-        signal: AbortSignal.timeout(45_000),
+        body: JSON.stringify(
+          includeJsonFormat
+            ? { ...basePayload, response_format: { type: "json_object" } }
+            : basePayload
+        ),
+        signal: httpSignal,
       });
-      if (!res.ok) {
-        throw new Error(`LLM API HTTP ${res.status}: ${await res.text()}`);
+
+    const tryJsonFormat = !isLocalHttpUrl(this.config.baseUrl);
+    let res = await sendChat(tryJsonFormat);
+    if (!res.ok) {
+      const errText = await res.text();
+      if (tryJsonFormat && res.status === 400 && /response_format/i.test(errText)) {
+        res = await sendChat(false);
+        if (!res.ok) {
+          throw new Error(`LLM API HTTP ${res.status}: ${await res.text()}`);
+        }
+      } else {
+        throw new Error(`LLM API HTTP ${res.status}: ${errText}`);
       }
-      const data = (await res.json()) as {
-        choices?: Array<{ message?: { content?: string } }>;
-      };
-      rawText = data.choices?.[0]?.message?.content || "{}";
     }
+    const data = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    return data.choices?.[0]?.message?.content || "{}";
+  }
+
+  private async runLLMMapper(
+    session: DialogueSession,
+    turns: TranscriptTurn[]
+  ): Promise<IBISOpBatch> {
+    const userPrompt = buildMappingUserPrompt(session, turns);
+    const rawText = await this.callLLM(
+      CONKLIN_DIALOGUE_MAPPING_SYSTEM_PROMPT,
+      userPrompt
+    );
 
     const jsonText = extractJsonObject(rawText);
     const parsed = LLMResponseSchema.parse(JSON.parse(jsonText));
@@ -422,27 +826,11 @@ export class DialogueMapperEngine {
       return null;
     };
 
-    const ensureRootQuestion = (turn: TranscriptTurn): string => {
-      const existingQ = lastOfType("question");
-      if (existingQ) return existingQ;
-      const qId = makeId("q");
-      const label =
-        session.rootFocus ||
-        (session.title && session.title !== "Untitled Dialogue Map"
-          ? `How should we approach ${session.title}?`
-          : "What is the core question we need to resolve?");
-      ops.push({
-        op: "add_node",
-        id: qId,
-        type: "question",
-        label,
-        parentId: null,
-        relationLabel: "root",
-        turnIds: [turn.id],
-        speakerIds: [turn.speakerId],
-      });
-      virtualNodes.push({ id: qId, type: "question", parentId: null });
-      return qId;
+    const lastOfTypes = (types: readonly IBISNode["type"][]) => {
+      for (let i = virtualNodes.length - 1; i >= 0; i--) {
+        if (types.includes(virtualNodes[i].type)) return virtualNodes[i].id;
+      }
+      return null;
     };
 
     const handledTurnIds = new Set<string>();
@@ -474,11 +862,12 @@ export class DialogueMapperEngine {
         const distilled = distillLabel(sentence);
         if (!distilled) continue;
 
-        // Skip pure marketing / sponsor reads (mark handled so they aren't re-evaluated)
+        // Skip pure marketing / sponsor reads and social small talk (mark handled so they aren't re-evaluated)
         if (
           /\b(subscribe to our|promo code|discount code|check out our sponsor|brought to you by|use code)\b/.test(
             lower
-          )
+          ) ||
+          isSmallTalk(lower)
         ) {
           handledTurnIds.add(turn.id);
           continue;
@@ -530,7 +919,7 @@ export class DialogueMapperEngine {
           );
 
         if (isDecision) {
-          const parentId = lastOfType("idea") || ensureRootQuestion(turn);
+          const parentId = lastOfType("idea") || lastOfType("question");
           const id = makeId("d");
           ops.push({
             op: "add_node",
@@ -538,16 +927,13 @@ export class DialogueMapperEngine {
             type: "decision",
             label: distilled,
             parentId,
-            relationLabel: "decides",
+            relationLabel: parentId ? "decides" : "root",
             turnIds: [turn.id],
             speakerIds: [turn.speakerId],
           });
           virtualNodes.push({ id, type: "decision", parentId });
         } else if (isQuestion) {
-          const parentId =
-            virtualNodes.length === 0
-              ? null
-              : lastOfType("con") || lastOfType("idea") || lastOfType("question");
+          const parentId = lastOfTypes(["con", "idea", "question"]);
           const id = makeId("q");
           const qLabel = distilled.endsWith("?") ? distilled : `${distilled}?`;
           ops.push({
@@ -562,7 +948,7 @@ export class DialogueMapperEngine {
           });
           virtualNodes.push({ id, type: "question", parentId });
         } else if (isCon) {
-          const parentId = lastOfType("idea") || ensureRootQuestion(turn);
+          const parentId = lastOfType("idea") || lastOfType("question");
           const id = makeId("c");
           ops.push({
             op: "add_node",
@@ -570,13 +956,13 @@ export class DialogueMapperEngine {
             type: "con",
             label: distilled,
             parentId,
-            relationLabel: "objects to",
+            relationLabel: parentId ? "objects to" : "root",
             turnIds: [turn.id],
             speakerIds: [turn.speakerId],
           });
           virtualNodes.push({ id, type: "con", parentId });
         } else if (isPro) {
-          const parentId = lastOfType("idea") || ensureRootQuestion(turn);
+          const parentId = lastOfType("idea") || lastOfType("question");
           const id = makeId("p");
           ops.push({
             op: "add_node",
@@ -584,30 +970,29 @@ export class DialogueMapperEngine {
             type: "pro",
             label: distilled,
             parentId,
-            relationLabel: "supports",
+            relationLabel: parentId ? "supports" : "root",
             turnIds: [turn.id],
             speakerIds: [turn.speakerId],
           });
           virtualNodes.push({ id, type: "pro", parentId });
         } else if (isConfirmation) {
-          const parentId =
-            lastOfType("idea") ||
-            lastOfType("question") ||
-            ensureRootQuestion(turn);
-          const id = makeId("p");
-          ops.push({
-            op: "add_node",
-            id,
-            type: "pro",
-            label: distilled,
-            parentId,
-            relationLabel: "supports",
-            turnIds: [turn.id],
-            speakerIds: [turn.speakerId],
-          });
-          virtualNodes.push({ id, type: "pro", parentId });
+          const parentId = lastOfTypes(["idea", "question"]);
+          if (parentId) {
+            const id = makeId("p");
+            ops.push({
+              op: "add_node",
+              id,
+              type: "pro",
+              label: distilled,
+              parentId,
+              relationLabel: "supports",
+              turnIds: [turn.id],
+              speakerIds: [turn.speakerId],
+            });
+            virtualNodes.push({ id, type: "pro", parentId });
+          }
         } else if (isIdea) {
-          const parentId = ensureRootQuestion(turn);
+          const parentId = lastOfType("question");
           const id = makeId("i");
           ops.push({
             op: "add_node",
@@ -615,14 +1000,13 @@ export class DialogueMapperEngine {
             type: "idea",
             label: distilled,
             parentId,
-            relationLabel: "answers",
+            relationLabel: parentId ? "answers" : "root",
             turnIds: [turn.id],
             speakerIds: [turn.speakerId],
           });
           virtualNodes.push({ id, type: "idea", parentId });
         } else if (sentence.split(/\s+/).length >= 3) {
-          const parentId =
-            lastOfType("question") || lastOfType("idea") || ensureRootQuestion(turn);
+          const parentId = lastOfTypes(["idea", "question"]);
           const id = makeId("n");
           ops.push({
             op: "add_node",
@@ -630,7 +1014,7 @@ export class DialogueMapperEngine {
             type: "note",
             label: distilled,
             parentId,
-            relationLabel: "context",
+            relationLabel: parentId ? "context" : "root",
             turnIds: [turn.id],
             speakerIds: [turn.speakerId],
           });
@@ -662,24 +1046,83 @@ export class DialogueMapperEngine {
   }
 }
 
-function isLocalHttpUrl(rawUrl: string): boolean {
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
-    return (
-      parsed.hostname === "localhost" ||
-      parsed.hostname === "127.0.0.1" ||
-      parsed.hostname === "::1" ||
-      parsed.hostname === "[::1]"
-    );
-  } catch {
-    return false;
+function extractModelIds(payload: unknown): string[] {
+  if (!payload || typeof payload !== "object") return [];
+  const obj = payload as {
+    data?: Array<{ id?: unknown }>;
+    models?: Array<{ name?: unknown; model?: unknown }>;
+  };
+  const names = new Set<string>();
+  if (Array.isArray(obj.data)) {
+    for (const item of obj.data) {
+      if (typeof item?.id === "string" && item.id.trim()) {
+        names.add(item.id.trim());
+      }
+    }
   }
+  if (Array.isArray(obj.models)) {
+    for (const item of obj.models) {
+      const candidate =
+        typeof item?.name === "string"
+          ? item.name
+          : typeof item?.model === "string"
+            ? item.model
+            : "";
+      if (candidate.trim()) names.add(candidate.trim());
+    }
+  }
+  return Array.from(names).sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * Probes a local OpenAI-compatible or Ollama server for installed models.
+ * Only allows local HTTP(S) hosts to prevent SSRF against non-local destinations.
+ */
+export async function discoverLocalModels(
+  baseUrl: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<LocalModelsResponse> {
+  const trimmed = baseUrl.trim().replace(/\/+$/, "");
+  if (!isLocalHttpUrl(trimmed)) {
+    return {
+      reachable: false,
+      models: [],
+      error: "Only local endpoints (localhost / 127.0.0.1 / host.docker.internal) can be probed.",
+    };
+  }
+
+  const origin = new URL(trimmed).origin;
+  const candidates = [`${trimmed}/models`, `${origin}/api/tags`];
+  let lastError = "Could not reach local server";
+
+  for (const url of candidates) {
+    try {
+      const res = await fetchImpl(url, {
+        method: "GET",
+        headers: { accept: "application/json" },
+        signal: AbortSignal.timeout(2500),
+      });
+      if (!res.ok) {
+        lastError = `HTTP ${res.status} from ${new URL(url).pathname}`;
+        continue;
+      }
+      const data = await res.json();
+      return { reachable: true, models: extractModelIds(data) };
+    } catch (err) {
+      lastError =
+        err instanceof Error && err.name === "TimeoutError"
+          ? "Timed out waiting for local server"
+          : "Local server not running or unreachable";
+    }
+  }
+
+  return { reachable: false, models: [], error: lastError };
 }
 
 function resolveEnvKeyForDestination(
   provider: RuntimeMapperConfig["provider"],
-  baseUrl: string
+  baseUrl: string,
+  env: NodeJS.ProcessEnv = process.env
 ): string {
   let parsed: URL;
   try {
@@ -692,18 +1135,25 @@ function resolveEnvKeyForDestination(
   }
   if (provider === "anthropic") {
     return parsed.hostname === "api.anthropic.com"
-      ? process.env.ANTHROPIC_API_KEY || ""
+      ? env.ANTHROPIC_API_KEY || ""
       : "";
   }
   if (provider === "openai-compatible") {
     if (parsed.hostname === "api.openai.com") {
-      return process.env.OPENAI_API_KEY || "";
+      return env.OPENAI_API_KEY || "";
     }
     if (parsed.hostname === "api.x.ai") {
-      return process.env.XAI_API_KEY || "";
+      return env.XAI_API_KEY || "";
     }
   }
   return "";
+}
+
+function isSmallTalk(lower: string): boolean {
+  const cleaned = lower.replace(/[.!?,;]+$/g, "").trim();
+  return /^(?:(?:hi|hello|hey)(?:\s+(?:there|everyone|everybody|all|folks|guys|team))?|good\s+(?:morning|afternoon|evening|night)(?:\s+(?:everyone|everybody|all|folks|guys))?|how\s+(?:are\s+you(?:\s+(?:doing|all|guys))?(?:\s+today)?|have\s+you\s+been|is\s+it\s+going|'?s\s+it\s+going|'?s\s+your\s+(?:day|week|weekend)(?:\s+going)?)|what'?s\s+up|nice\s+to\s+(?:meet|see)\s+you(?:\s+(?:all|again|too))?|great\s+to\s+(?:meet|see)\s+you(?:\s+(?:all|again))?|good\s+to\s+see\s+you(?:\s+(?:all|again))?|glad\s+to\s+be\s+here|thanks?\s+for\s+(?:having\s+me|joining(?:\s+us)?|coming)|i'?m\s+(?:doing\s+)?(?:good|great|well|fine)(?:,?\s+thanks?)?|doing\s+(?:good|great|well|fine)|can\s+you\s+hear\s+me(?:\s+(?:okay|ok|now|clearly))?|is\s+my\s+mic(?:rophone)?\s+(?:on|working)|mic\s+check|sound\s+check|testing(?:,?\s+(?:one\s+two(?:\s+three)?|1\s+2(?:\s+3)?|mic))?)$/.test(
+    cleaned
+  );
 }
 
 function classifyHostContext(
@@ -756,7 +1206,7 @@ function distillLabel(sentence: string): string {
 }
 
 function extractJsonObject(text: string): string {
-  const trimmed = text.trim();
+  const trimmed = text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
   const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
   if (fenced) return fenced[1].trim();
   const first = trimmed.indexOf("{");

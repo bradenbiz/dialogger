@@ -106,7 +106,7 @@ export function Menu({
 /** A full-width row button that closes its popover after running `onSelect`. */
 export function MenuItem({
   onSelect,
-  className = "cursor-pointer w-full text-left px-3 py-2 hover:bg-stone-50 text-stone-700 font-medium",
+  className = "cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 w-full text-left px-3 py-2 hover:bg-stone-50 disabled:hover:bg-transparent text-stone-700 font-medium",
   ...props
 }: Omit<ComponentProps<"button">, "onClick"> & { onSelect: () => void }) {
   return (

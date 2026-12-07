@@ -10,8 +10,29 @@ import {
   wordsToDiarizedTurns,
 } from "../server/lib/speech";
 import { createDiarizationWindowContext, SessionStore } from "../server/lib/store";
-import { DialogueMapperEngine } from "../server/lib/mapper";
+import {
+  detectInitialConfig,
+  DialogueMapperEngine,
+  discoverLocalModels,
+  mergeConsecutiveSpeakerTurns,
+} from "../server/lib/mapper";
+import {
+  planTranscriptFixWindows,
+  runProgressiveTranscriptFix,
+  type TranscriptFixMapper,
+} from "../server/lib/transcript-fix";
+import {
+  applyDiarizationToTurns,
+  pickSpeakerSlot,
+} from "../server/lib/rediarize";
+import { detectMapperPreset, isLocalHttpUrl } from "../shared/mapper-options";
+import {
+  buildMappingUserPrompt,
+  CONKLIN_DIALOGUE_MAPPING_SYSTEM_PROMPT,
+} from "../server/lib/prompt";
 import { isValidYouTubeUrl, parseDownloadProgress } from "../server/lib/youtube";
+import { parseTranscript } from "../server/lib/transcript";
+import { formatTranscriptAsText } from "../src/lib/export";
 import { AppendTurnsRequestSchema, IBISOpBatchSchema } from "../shared/schemas/contracts";
 import { SessionSSEEventSchema } from "../shared/schemas/events";
 import { toOpenApiComponents } from "../shared/schemas/registry";
@@ -43,6 +64,14 @@ afterAll(() => {
 function createIsolatedStore(): SessionStore {
   const dir = fs.mkdtempSync(path.join(testDataDir, "store-"));
   return new SessionStore(dir);
+}
+
+function createIsolatedMapper(env?: NodeJS.ProcessEnv): {
+  mapper: DialogueMapperEngine;
+  dir: string;
+} {
+  const dir = fs.mkdtempSync(path.join(testDataDir, "mapper-"));
+  return { mapper: new DialogueMapperEngine(dir, env), dir };
 }
 
 describe("wordsToDiarizedTurns", () => {
@@ -160,10 +189,10 @@ describe("SessionStore & Heuristic Conklin Mapper", () => {
     expect(store.getSession(session.id)!.nodes.map((n) => n.id)).toEqual(["q1"]);
   });
 
-  it("surfaces implicit question before attaching an orphan idea and detects speaker names", () => {
+  it("does not fabricate a root question before one is provided and still detects speaker names", () => {
     const store = createIsolatedStore();
     const mapper = new DialogueMapperEngine();
-    const session = store.createSession({ title: "Database Migration" });
+    const session = store.createSession({ title: "New Dialogue Map" });
     const turns = store.appendTurns(session.id, [
       {
         speakerChannel: 1,
@@ -187,10 +216,78 @@ describe("SessionStore & Heuristic Conklin Mapper", () => {
 
     const updated = store.getSession(session.id)!;
     expect(updated.speakers.find((s) => s.id === "speaker_1")?.name).toBe("Maya");
-    expect(updated.nodes.some((n) => n.type === "question")).toBe(true);
-    expect(updated.nodes.some((n) => n.type === "idea")).toBe(true);
-    expect(updated.nodes.some((n) => n.type === "con")).toBe(true);
-    expect(updated.nodes.some((n) => n.type === "decision")).toBe(true);
+    expect(updated.nodes.some((n) => n.type === "question")).toBe(false);
+    const idea = updated.nodes.find((n) => n.type === "idea");
+    const con = updated.nodes.find((n) => n.type === "con");
+    const decision = updated.nodes.find((n) => n.type === "decision");
+    expect(idea?.parentId).toBeNull();
+    expect(con?.parentId).toBe(idea?.id);
+    expect(decision?.parentId).toBe(idea?.id);
+  });
+
+  it("filters social small talk and attaches follow-up notes to the most recent idea", () => {
+    const store = createIsolatedStore();
+    const mapper = new DialogueMapperEngine();
+    const session = store.createSession({ title: "New Dialogue Map" });
+    const turns = store.appendTurns(session.id, [
+      { speakerChannel: 1, text: "How are you today?", source: "live" },
+      { speakerChannel: 1, text: "Can you hear me?", source: "live" },
+      { speakerChannel: 1, text: "I think it's hot.", source: "live" },
+      { speakerChannel: 1, text: "We should not go outside.", source: "live" },
+      { speakerChannel: 1, text: "It is snowing.", source: "live" },
+    ]);
+
+    const batch = mapper.runHeuristicMapper(session, turns);
+    store.applyMapOps(session.id, batch);
+
+    const updated = store.getSession(session.id)!;
+    expect(updated.nodes.some((n) => n.type === "question")).toBe(false);
+    const hotNote = updated.nodes.find((n) => /hot/i.test(n.label));
+    const idea = updated.nodes.find((n) => /not go outside/i.test(n.label));
+    const snowNote = updated.nodes.find((n) => /snowing/i.test(n.label));
+    expect(hotNote?.type).toBe("note");
+    expect(hotNote?.parentId).toBeNull();
+    expect(idea?.type).toBe("idea");
+    expect(idea?.parentId).toBeNull();
+    expect(snowNote?.type).toBe("note");
+    expect(snowNote?.parentId).toBe(idea?.id);
+    // Small talk turns are marked mapped so they don't pile up as unmapped
+    expect(updated.turns.every((t) => t.mapped)).toBe(true);
+  });
+
+  it("shifts and reclassifies provisional nodes when later context arrives and ignores unknown move targets", () => {
+    const store = createIsolatedStore();
+    const session = store.createSession({ title: "Outdoor Plans" });
+
+    // Turn 1 arrives before any idea exists -> placed provisionally as a root note
+    store.applyMapOps(session.id, {
+      actor: "model",
+      ops: [
+        { op: "add_node", id: "n-hot", type: "note", label: "It is hot outside", parentId: null },
+      ],
+    });
+
+    // Turn 2 introduces the idea and shifts the provisional note into a Pro under it
+    store.applyMapOps(session.id, {
+      actor: "model",
+      ops: [
+        { op: "add_node", id: "i-stay", type: "idea", label: "We should not go outside", parentId: null },
+        { op: "update_node", id: "n-hot", type: "pro" },
+        { op: "move_node", id: "n-hot", parentId: "i-stay", relationLabel: "supports" },
+        // Bogus non-null parentId must be ignored rather than detaching n-hot to root
+        { op: "move_node", id: "n-hot", parentId: "does-not-exist" },
+      ],
+    });
+
+    const updated = store.getSession(session.id)!;
+    const shifted = updated.nodes.find((n) => n.id === "n-hot");
+    expect(shifted?.type).toBe("pro");
+    expect(shifted?.parentId).toBe("i-stay");
+    expect(shifted?.relationLabel).toBe("supports");
+
+    // Prompt exposes move_node and guides contextual shifting without boilerplate roots
+    expect(CONKLIN_DIALOGUE_MAPPING_SYSTEM_PROMPT).toContain('"op": "move_node"');
+    expect(buildMappingUserPrompt(updated, [])).toContain('rel="supports"');
   });
 
   it("emits add_host_context in heuristic mode for moderator format/rules and skips sponsor reads (S6)", () => {
@@ -588,7 +685,7 @@ describe("SessionStore & Heuristic Conklin Mapper", () => {
 
 describe("DialogueMapperEngine credential binding (S1)", () => {
   it("clears stored API key when destination host changes or uses a spoofed prefix", () => {
-    const mapper = new DialogueMapperEngine();
+    const { mapper } = createIsolatedMapper({});
     mapper.updateConfig({
       mode: "llm",
       provider: "openai-compatible",
@@ -603,6 +700,662 @@ describe("DialogueMapperEngine credential binding (S1)", () => {
       baseUrl: "https://api.openai.com.attacker.invalid/v1",
     });
     expect(mapper.getPublicConfig().hasApiKey).toBe(false);
+  });
+
+  it("honors DIALOGGER_LLM_PROVIDER=heuristic even when API keys are set", () => {
+    const cfg = detectInitialConfig({
+      DIALOGGER_LLM_PROVIDER: "heuristic",
+      OPENAI_API_KEY: "sk-openai",
+      XAI_API_KEY: "xai-key",
+      ANTHROPIC_API_KEY: "sk-ant",
+    });
+    expect(cfg.mode).toBe("heuristic");
+    expect(cfg.provider).toBe("heuristic");
+    expect(cfg.apiKey).toBe("");
+  });
+
+  it("persists non-secret mapper config across restarts without writing API keys to disk", () => {
+    const { mapper, dir } = createIsolatedMapper({});
+    mapper.updateConfig({
+      mode: "llm",
+      provider: "openai-compatible",
+      baseUrl: "http://localhost:11434/v1",
+      model: "qwen3:8b",
+      apiKey: "sk-runtime-only-secret",
+    });
+
+    const onDisk = fs.readFileSync(path.join(dir, "mapper-config.json"), "utf8");
+    expect(onDisk).not.toContain("sk-runtime-only-secret");
+    expect(JSON.parse(onDisk)).toEqual({
+      mode: "llm",
+      provider: "openai-compatible",
+      baseUrl: "http://localhost:11434/v1",
+      model: "qwen3:8b",
+    });
+
+    // Fresh instance against the same dataDir restores the saved preset/model without the runtime key
+    const reloaded = new DialogueMapperEngine(dir, {});
+    expect(reloaded.getPublicConfig()).toMatchObject({
+      mode: "llm",
+      provider: "openai-compatible",
+      baseUrl: "http://localhost:11434/v1",
+      model: "qwen3:8b",
+      hasApiKey: false,
+    });
+  });
+});
+
+describe("Mapper presets & local model discovery", () => {
+  it("detects presets and guards local HTTP URLs", () => {
+    expect(detectMapperPreset("claude-cli", "local://claude-cli")).toBe("claude-cli");
+    expect(detectMapperPreset("codex-cli", "local://codex-cli")).toBe("codex-cli");
+    expect(detectMapperPreset("anthropic", "https://api.anthropic.com/v1")).toBe("anthropic");
+    expect(detectMapperPreset("openai-compatible", "http://localhost:11434/v1")).toBe("ollama");
+    expect(detectMapperPreset("openai-compatible", "http://127.0.0.1:1234/v1")).toBe("lm-studio");
+    expect(detectMapperPreset("openai-compatible", "https://api.openai.com/v1")).toBe("openai");
+    expect(detectMapperPreset("openai-compatible", "https://api.x.ai/v1")).toBe("xai");
+    expect(detectMapperPreset("openai-compatible", "http://localhost:8080/v1")).toBe("custom");
+
+    expect(isLocalHttpUrl("http://localhost:11434/v1")).toBe(true);
+    expect(isLocalHttpUrl("http://127.0.0.1:1234/v1")).toBe(true);
+    expect(isLocalHttpUrl("http://host.docker.internal:11434/v1")).toBe(true);
+    expect(isLocalHttpUrl("https://api.openai.com/v1")).toBe(false);
+    expect(isLocalHttpUrl("http://localhost.evil.invalid:11434/v1")).toBe(false);
+    expect(isLocalHttpUrl("http://user:pass@localhost:11434/v1")).toBe(false);
+  });
+
+  it("discovers models from OpenAI-compatible /v1/models and falls back to Ollama /api/tags", async () => {
+    const lmStudioFetch = (async (url: string | URL | Request) => {
+      expect(String(url)).toBe("http://localhost:1234/v1/models");
+      return Response.json({
+        data: [{ id: "qwen/qwen3-8b" }, { id: "gemma-3-4b" }, { id: "qwen/qwen3-8b" }],
+      });
+    }) as typeof fetch;
+
+    const lmRes = await discoverLocalModels("http://localhost:1234/v1", lmStudioFetch);
+    expect(lmRes).toEqual({
+      reachable: true,
+      models: ["gemma-3-4b", "qwen/qwen3-8b"],
+    });
+
+    const calledUrls: string[] = [];
+    const ollamaFallbackFetch = (async (url: string | URL | Request) => {
+      const s = String(url);
+      calledUrls.push(s);
+      if (s.endsWith("/models")) return new Response("not found", { status: 404 });
+      return Response.json({
+        models: [{ name: "llama3.2:latest" }, { name: "qwen3:8b" }],
+      });
+    }) as typeof fetch;
+
+    const ollamaRes = await discoverLocalModels("http://localhost:11434", ollamaFallbackFetch);
+    expect(calledUrls).toEqual([
+      "http://localhost:11434/models",
+      "http://localhost:11434/api/tags",
+    ]);
+    expect(ollamaRes).toEqual({
+      reachable: true,
+      models: ["llama3.2:latest", "qwen3:8b"],
+    });
+
+    // Refuses non-local URLs without making any network call
+    let fetched = false;
+    const remoteRes = await discoverLocalModels("https://api.openai.com/v1", (async () => {
+      fetched = true;
+      return Response.json({});
+    }) as typeof fetch);
+    expect(fetched).toBe(false);
+    expect(remoteRes.reachable).toBe(false);
+  });
+});
+
+describe("parseTranscript", () => {
+  it("parses WebVTT with voice tags, strips markup, and merges split same-speaker cues", () => {
+    const vtt = [
+      "WEBVTT",
+      "Kind: captions",
+      "",
+      "00:00:01.000 --> 00:00:03.200",
+      "<v Alice>Should we migrate to",
+      "",
+      "00:00:03.400 --> 00:00:05.800",
+      "<v Alice>Postgres this quarter?</v>",
+      "",
+      "00:00:06.000 --> 00:00:09.500",
+      "Bob: <i>Yes, it removes our sync bottleneck.</i>",
+    ].join("\n");
+
+    const res = parseTranscript(vtt, "meeting.vtt");
+    expect(res.format).toBe("vtt");
+    expect(res.turns).toEqual([
+      {
+        speakerChannel: 1,
+        speakerName: "Alice",
+        text: "Should we migrate to Postgres this quarter?",
+        startSec: 1,
+        endSec: 5.8,
+        source: "file",
+      },
+      {
+        speakerChannel: 2,
+        speakerName: "Bob",
+        text: "Yes, it removes our sync bottleneck.",
+        startSec: 6,
+        endSec: 9.5,
+        source: "file",
+      },
+    ]);
+  });
+
+  it("parses SRT subtitles without speaker labels", () => {
+    const srt = [
+      "1",
+      "00:00:00,500 --> 00:00:03,000",
+      "We should not go outside.",
+      "",
+      "2",
+      "00:00:04,000 --> 00:00:06,250",
+      "It is snowing.",
+    ].join("\n");
+
+    const res = parseTranscript(srt, "clip.srt");
+    expect(res.format).toBe("srt");
+    expect(res.turns).toHaveLength(2);
+    expect(res.turns[0]).toMatchObject({
+      speakerChannel: 1,
+      speakerName: undefined,
+      text: "We should not go outside.",
+      startSec: 0.5,
+      endSec: 3,
+    });
+    expect(res.turns[1]).toMatchObject({
+      speakerChannel: 1,
+      text: "It is snowing.",
+      startSec: 4,
+      endSec: 6.25,
+    });
+  });
+
+  it("parses timestamped, Otter two-line, speaker-only, and plain-text transcripts", () => {
+    const mixed = [
+      "# Planning Call",
+      "",
+      "[00:01:10] Alice: How should we handle offline caching?",
+      "",
+      "Bob  01:18",
+      "We could store snapshots in SQLite.",
+      "",
+      "- **Alice** [01:25–01:30]: Good idea, let's test memory usage.",
+      "",
+      "Carol: My concern is migration complexity",
+      "for existing users.",
+    ].join("\n");
+
+    const res = parseTranscript(mixed, "planning.md");
+    expect(res.format).toBe("text");
+    expect(res.turns.map((t) => [t.speakerName, t.startSec, t.text])).toEqual([
+      ["Alice", 70, "How should we handle offline caching?"],
+      ["Bob", 78, "We could store snapshots in SQLite."],
+      ["Alice", 85, "Good idea, let's test memory usage."],
+      ["Carol", undefined, "My concern is migration complexity for existing users."],
+    ]);
+    // Alice stays on speakerChannel 1 across appearances
+    expect(res.turns[0].speakerChannel).toBe(1);
+    expect(res.turns[2].speakerChannel).toBe(1);
+    expect(res.turns[1].speakerChannel).toBe(2);
+    expect(res.turns[3].speakerChannel).toBe(3);
+
+    // Plain text with hard-wrapped lines merges into paragraphs and ignores lowercase/stat colons
+    const plain = parseTranscript(
+      "First wrapped line\ncontinues here.\n\nSecond paragraph with three ways: one, two, three.\nStrength: 14",
+      "notes.txt"
+    );
+    expect(plain.turns).toHaveLength(2);
+    expect(plain.turns[0].text).toBe("First wrapped line continues here.");
+    expect(plain.turns[1].text).toBe(
+      "Second paragraph with three ways: one, two, three. Strength: 14"
+    );
+    expect(plain.turns.every((t) => t.speakerChannel === 1 && t.speakerName === undefined)).toBe(true);
+  });
+
+  it("parses JSON session bundles and turn arrays", () => {
+    const bundle = JSON.stringify({
+      speakers: [{ id: "speaker_1", name: "Maya" }],
+      turns: [{ speakerId: "speaker_1", text: "Let's ship it.", startSec: 2.5, endSec: 4 }],
+    });
+    const res = parseTranscript(bundle, "session.json");
+    expect(res.format).toBe("json");
+    expect(res.turns).toEqual([
+      {
+        speakerChannel: 1,
+        speakerName: "Maya",
+        text: "Let's ship it.",
+        startSec: 2.5,
+        endSec: 4,
+        source: "file",
+      },
+    ]);
+  });
+
+  it("round-trips exported plain-text transcripts cleanly", () => {
+    const store = createIsolatedStore();
+    const session = store.createSession({ title: "Round Trip" });
+    store.appendTurns(session.id, [
+      { speakerChannel: 1, speakerName: "Alice", text: "Should we launch Friday?", startSec: 12, endSec: 15, source: "live" },
+      { speakerChannel: 2, speakerName: "Bob", text: "Yes, tests are green.", startSec: 16, endSec: 19, source: "live" },
+    ]);
+    const exported = formatTranscriptAsText(store.getSession(session.id)!);
+    expect(exported).toBe(
+      "[0:12] Alice: Should we launch Friday?\n[0:16] Bob: Yes, tests are green.\n"
+    );
+    const reparsed = parseTranscript(exported, "round-trip-transcript.txt");
+    expect(reparsed.turns).toEqual([
+      { speakerChannel: 1, speakerName: "Alice", text: "Should we launch Friday?", startSec: 12, endSec: undefined, source: "file" },
+      { speakerChannel: 2, speakerName: "Bob", text: "Yes, tests are green.", startSec: 16, endSec: undefined, source: "file" },
+    ]);
+  });
+
+  it("merges fragmented turns, fixes diarization blips, remaps provenance, and requires LLM mode", async () => {
+    const store = createIsolatedStore();
+    const session = store.createSession({ title: "Live Mic Split" });
+    const [t1, t2, t3, t4] = store.appendTurns(session.id, [
+      {
+        speakerChannel: 1,
+        speakerName: "Carl",
+        text: "She was a tortoiseshell,",
+        startSec: 1,
+        endSec: 3,
+        words: [{ word: "She", start: 1, end: 1.5, speaker: 1 }],
+        source: "live",
+        mapped: true,
+      },
+      {
+        speakerChannel: 2,
+        speakerName: "Speaker 2",
+        text: "Persian cat worth more",
+        startSec: 3.1,
+        endSec: 4.5,
+        words: [{ word: "Persian", start: 3.1, end: 3.6, speaker: 2 }],
+        source: "live",
+        mapped: true,
+      },
+      {
+        speakerChannel: 1,
+        speakerName: "Carl",
+        text: "than I made in a year.",
+        startSec: 4.6,
+        endSec: 6.2,
+        words: [{ word: "than", start: 4.6, end: 5.0, speaker: 1 }],
+        source: "live",
+        mapped: true,
+      },
+      {
+        speakerChannel: 2,
+        speakerName: "Speaker 2",
+        text: "What was her name?",
+        startSec: 7.0,
+        endSec: 8.5,
+        source: "live",
+        mapped: false,
+      },
+    ]);
+
+    store.applyMapOps(session.id, {
+      actor: "model",
+      ops: [
+        {
+          op: "add_node",
+          id: "n-cat",
+          type: "note",
+          label: "Expensive tortoiseshell Persian cat",
+          parentId: null,
+          turnIds: [t2.id, t3.id],
+          speakerIds: [t2.speakerId, t3.speakerId],
+        },
+      ],
+    });
+
+    // Omit t4 from groups to confirm omitted turns are still preserved
+    const applied = store.applyTranscriptFixes(session.id, [
+      {
+        turnIds: [t1.id, t2.id, t3.id],
+        speakerId: t1.speakerId,
+        text: "She was a tortoiseshell, Persian cat worth more than I made in a year.",
+      },
+    ])!;
+
+    expect(applied.beforeCount).toBe(4);
+    expect(applied.afterCount).toBe(2);
+    expect(applied.mergedCount).toBe(2);
+    expect(applied.reassignedCount).toBe(1);
+    expect(applied.session.turns[0]).toMatchObject({
+      id: t1.id,
+      speakerId: t1.speakerId,
+      text: "She was a tortoiseshell, Persian cat worth more than I made in a year.",
+      startSec: 1,
+      endSec: 6.2,
+      mapped: true,
+    });
+    expect(applied.session.turns[0].words).toHaveLength(3);
+    expect(applied.session.turns[1].id).toBe(t4.id);
+
+    // IBIS node provenance remapped from merged turn IDs to survivor t1.id and Carl's speakerId
+    const node = applied.session.nodes.find((n) => n.id === "n-cat")!;
+    expect(node.turnIds).toEqual([t1.id]);
+    expect(node.speakerIds).toEqual([t1.speakerId]);
+
+    // Even in heuristic mode (no LLM), fixTranscript deterministically merges consecutive same-speaker fragments
+    const store2 = createIsolatedStore();
+    const s2 = store2.createSession({ title: "Same-speaker fragments" });
+    const fragTurns = store2.appendTurns(s2.id, [
+      { speakerChannel: 1, text: "like", startSec: 113, endSec: 113.6, source: "file" },
+      { speakerChannel: 1, text: "it's uh", startSec: 129.8, endSec: 130.8, source: "file" },
+      { speakerChannel: 1, text: "wild", startSec: 133.5, endSec: 134, source: "file" },
+      { speakerChannel: 1, text: "yeah, yeah. It's", startSec: 137.3, endSec: 141, source: "file" },
+      { speakerChannel: 1, text: "been so hard.", startSec: 146.5, endSec: 148, source: "file" },
+      { speakerChannel: 2, text: "It's been", startSec: 150.8, endSec: 151.7, source: "file" },
+      { speakerChannel: 1, text: "so hard to juggle all of this for so", startSec: 152, endSec: 161.6, source: "file" },
+      { speakerChannel: 2, text: "long.", startSec: 161.9, endSec: 166.8, source: "file" },
+    ]);
+
+    const { mapper } = createIsolatedMapper({ DIALOGGER_LLM_PROVIDER: "heuristic" });
+    expect(mapper.canRunLLM()).toBe(false);
+    const heuristicFix = await mapper.fixTranscript(store2.getSession(s2.id)!);
+    // All 5 consecutive speaker_1 turns merge into 1 box
+    expect(heuristicFix.groups[0].turnIds).toHaveLength(5);
+    expect(heuristicFix.groups[0].text).toBe("like it's uh wild yeah, yeah. It's been so hard.");
+
+    // And when the LLM reassigns the two misattributed speaker_2 fragments to speaker_1, all 8 merge into 1!
+    const reassignments = new Map([
+      [fragTurns[5].id, "speaker_1"],
+      [fragTurns[7].id, "speaker_1"],
+    ]);
+    const fullMerged = mergeConsecutiveSpeakerTurns(
+      store2.getSession(s2.id)!.turns,
+      reassignments,
+      new Set(["speaker_1", "speaker_2"])
+    );
+    expect(fullMerged).toHaveLength(1);
+    expect(fullMerged[0].text).toBe(
+      "like it's uh wild yeah, yeah. It's been so hard. It's been so hard to juggle all of this for so long."
+    );
+  });
+});
+
+describe("progressive transcript fix", () => {
+  function appendAlternatingTurns(
+    store: SessionStore,
+    sessionId: string,
+    count: number
+  ): TranscriptTurn[] {
+    return store.appendTurns(
+      sessionId,
+      Array.from({ length: count }, (_, i) => ({
+        speakerChannel: i % 2 === 0 ? 1 : 2,
+        text: `turn ${i} unique word ${i}`,
+        startSec: i,
+        endSec: i + 0.8,
+        source: "file" as const,
+      }))
+    );
+  }
+
+  it("plans overlapping windows that cover every turn index", () => {
+    for (const total of [0, 1, 2, 19, 20, 21, 25, 40, 100, 500]) {
+      const turns = Array.from({ length: total }, (_, i) => ({
+        text: `turn ${i} ${"x".repeat(40)}`,
+      }));
+      const windows = planTranscriptFixWindows(turns);
+      const covered = new Set<number>();
+      for (const window of windows) {
+        expect(window.end).toBeGreaterThan(window.start);
+        for (let i = window.start; i < window.end; i++) covered.add(i);
+      }
+      expect(covered.size).toBe(total);
+      for (let i = 1; i < windows.length; i++) {
+        expect(windows[i].start).toBeGreaterThan(windows[i - 1].start);
+      }
+      if (total === 0) expect(windows).toHaveLength(0);
+    }
+  });
+
+  it("keeps a short transcript in one call instead of splitting it at 20 turns", () => {
+    const turns = Array.from({ length: 25 }, (_, i) => ({ text: `turn ${i}` }));
+    expect(planTranscriptFixWindows(turns)).toEqual([{ start: 0, end: 25 }]);
+  });
+
+  it("honors the character budget only after the minimum window size", () => {
+    const turns = Array.from({ length: 30 }, (_, i) => ({
+      text: `${i} ${"x".repeat(500)}`,
+    }));
+    const windows = planTranscriptFixWindows(turns, {
+      minTurns: 5,
+      maxTurns: 30,
+      maxChars: 2000,
+      overlap: 2,
+    });
+    expect(windows[0]).toEqual({ start: 0, end: 7 });
+    const covered = new Set<number>();
+    for (const window of windows) {
+      for (let i = window.start; i < window.end; i++) covered.add(i);
+    }
+    expect(covered.size).toBe(30);
+  });
+
+  it("reassigns every turn when the whole-transcript audit detects one speaker", async () => {
+    const store = createIsolatedStore();
+    const session = store.createSession({ title: "Monologue" });
+    appendAlternatingTurns(store, session.id, 25);
+    const windowCalls: number[] = [];
+    const mapper: TranscriptFixMapper = {
+      canRunLLM: () => true,
+      detectSingleSpeaker: async () => ({
+        singleSpeaker: true,
+        speakerId: "speaker_1",
+      }),
+      detectDiarizationFixesForWindow: async (_session, slice) => {
+        windowCalls.push(slice.length);
+        return { reassignments: new Map() };
+      },
+    };
+
+    const outcome = await runProgressiveTranscriptFix({
+      sessionId: session.id,
+      ctrl: new AbortController(),
+      startGen: store.getGeneration(session.id),
+      initialMergedCount: 0,
+      store,
+      mapper,
+      isCurrentJob: () => true,
+    });
+
+    const fixed = store.getSession(session.id)!;
+    expect(fixed.turns).toHaveLength(1);
+    expect(fixed.turns[0].speakerId).toBe("speaker_1");
+    expect(windowCalls).toEqual([]);
+    expect(outcome.mergedCount).toBe(24);
+    expect(outcome.reassignedCount).toBe(12);
+  });
+
+  it("visits every turn without skipping while windows merge as they are applied", async () => {
+    const store = createIsolatedStore();
+    const session = store.createSession({ title: "Long monologue" });
+    const turns = appendAlternatingTurns(store, session.id, 150);
+    const originalTexts = turns.map((t) => t.text);
+    const seenTexts: string[] = [];
+    const messages: string[] = [];
+    store.subscribe(session.id, (event) => {
+      if (event.type === "mapper.status") messages.push(event.message ?? "");
+    });
+    const mapper: TranscriptFixMapper = {
+      canRunLLM: () => true,
+      detectSingleSpeaker: async () => ({ singleSpeaker: false }),
+      detectDiarizationFixesForWindow: async (_session, slice) => {
+        seenTexts.push(...slice.map((t) => t.text));
+        return {
+          reassignments: new Map(slice.map((t) => [t.id, "speaker_1"])),
+        };
+      },
+    };
+
+    const outcome = await runProgressiveTranscriptFix({
+      sessionId: session.id,
+      ctrl: new AbortController(),
+      startGen: store.getGeneration(session.id),
+      initialMergedCount: 0,
+      store,
+      mapper,
+      isCurrentJob: () => true,
+    });
+
+    const fixed = store.getSession(session.id)!;
+    expect(fixed.turns).toHaveLength(1);
+    expect(fixed.turns[0].speakerId).toBe("speaker_1");
+    expect(outcome.beforeCount).toBe(150);
+    expect(outcome.mergedCount).toBe(149);
+    expect(outcome.reassignedCount).toBe(75);
+
+    // Every original turn reached the model, either on its own or inside the text
+    // of a turn merged from it. A shrinking cursor must never skip any of them.
+    const seen = seenTexts.join(" ");
+    for (const text of originalTexts) {
+      expect(seen).toContain(text);
+    }
+
+    // Progress uses the stable snapshot total and only ever moves forward.
+    const progress = messages
+      .map((message) => message.match(/turns (\d+)–(\d+) of (\d+)/))
+      .filter((match): match is RegExpMatchArray => Boolean(match));
+    expect(progress.length).toBeGreaterThan(1);
+    let lastStart = 0;
+    for (const match of progress) {
+      const start = Number(match[1]);
+      const end = Number(match[2]);
+      const total = Number(match[3]);
+      expect(total).toBe(150);
+      expect(start).toBeLessThanOrEqual(end);
+      expect(end).toBeLessThanOrEqual(150);
+      expect(start).toBeGreaterThan(lastStart);
+      lastStart = start;
+    }
+  });
+
+  it("counts unique fixes from the snapshot across overlapping windows", async () => {
+    const store = createIsolatedStore();
+    const session = store.createSession({ title: "Overlapping windows" });
+    appendAlternatingTurns(store, session.id, 150);
+    const mapper: TranscriptFixMapper = {
+      canRunLLM: () => true,
+      detectSingleSpeaker: async () => ({ singleSpeaker: false }),
+      detectDiarizationFixesForWindow: async (_session, slice) => {
+        const reassignments = new Map<string, string>();
+        for (const turn of slice) {
+          const index = Number(turn.text.match(/turn (\d+)/)?.[1]);
+          if (turn.speakerId === "speaker_2" && index % 4 === 1) {
+            reassignments.set(turn.id, "speaker_1");
+          }
+        }
+        return { reassignments };
+      },
+    };
+
+    const outcome = await runProgressiveTranscriptFix({
+      sessionId: session.id,
+      ctrl: new AbortController(),
+      startGen: store.getGeneration(session.id),
+      initialMergedCount: 0,
+      store,
+      mapper,
+      isCurrentJob: () => true,
+    });
+
+    const fixed = store.getSession(session.id)!;
+    expect(outcome.reassignedCount).toBe(38);
+    expect(outcome.mergedCount).toBe(150 - fixed.turns.length);
+    expect(fixed.turns.some((t) => t.speakerId === "speaker_2")).toBe(true);
+  });
+});
+
+describe("re-diarize saved audio", () => {
+  it("picks the diarization slot with the most overlap", () => {
+    const segments = [
+      { start: 0, end: 2, speaker: 1 },
+      { start: 2, end: 4, speaker: 2 },
+    ];
+    expect(pickSpeakerSlot({ startSec: 0.5, endSec: 2.5 }, segments)).toBe(1);
+    expect(pickSpeakerSlot({ startSec: 1.5, endSec: 3.5 }, segments)).toBe(2);
+  });
+
+  it("falls back to the nearest segment when a turn sits in a silence gap", () => {
+    const segments = [
+      { start: 0, end: 2, speaker: 1 },
+      { start: 5, end: 6, speaker: 2 },
+    ];
+    expect(pickSpeakerSlot({ startSec: 10, endSec: 11 }, segments)).toBe(2);
+    expect(pickSpeakerSlot({ startSec: 3.5, endSec: 4 }, segments)).toBe(2);
+  });
+
+  it("relabels turns in place without merging them", () => {
+    const store = createIsolatedStore();
+    const session = store.createSession({ title: "Re-diarize" });
+    store.appendTurns(session.id, [
+      {
+        speakerChannel: 1,
+        text: "first",
+        startSec: 0,
+        endSec: 2,
+        source: "file",
+      },
+      {
+        speakerChannel: 1,
+        text: "second",
+        startSec: 2,
+        endSec: 4,
+        source: "file",
+      },
+      {
+        speakerChannel: 2,
+        text: "third",
+        startSec: 4,
+        endSec: 6,
+        source: "file",
+      },
+    ]);
+
+    const result = applyDiarizationToTurns(
+      store,
+      session.id,
+      [
+        { start: 0, end: 2, speaker: 1 },
+        { start: 2, end: 4, speaker: 2 },
+        { start: 4, end: 6, speaker: 2 },
+      ],
+      new Map([
+        [1, "Maya"],
+        [2, "Devon"],
+      ])
+    );
+
+    const fixed = store.getSession(session.id)!;
+    expect(fixed.turns).toHaveLength(3);
+    expect(fixed.turns.map((turn) => turn.text)).toEqual([
+      "first",
+      "second",
+      "third",
+    ]);
+    expect(fixed.turns.map((turn) => turn.speakerId)).toEqual([
+      "speaker_1",
+      "speaker_2",
+      "speaker_2",
+    ]);
+    expect(fixed.speakers.find((speaker) => speaker.id === "speaker_1")?.name).toBe(
+      "Maya"
+    );
+    expect(result).toEqual({
+      reassignedCount: 1,
+      speakerCount: 2,
+      turnCount: 3,
+    });
   });
 });
 
@@ -1217,6 +1970,21 @@ describe("SessionSSEEventSchema speech.status progress", () => {
         type: "speech.status",
         state: "transcribing",
         progress: -0.1,
+      }).success
+    ).toBe(false);
+    expect(
+      SessionSSEEventSchema.safeParse({
+        type: "mapper.status",
+        status: "analyzing",
+        message: "Mapping turns 1–4 of 12…",
+        progress: 0.25,
+      }).success
+    ).toBe(true);
+    expect(
+      SessionSSEEventSchema.safeParse({
+        type: "mapper.status",
+        status: "analyzing",
+        progress: 1.5,
       }).success
     ).toBe(false);
   });

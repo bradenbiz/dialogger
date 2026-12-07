@@ -12,11 +12,24 @@ import Trash2 from "lucide-react/icons/trash";
 import XCircle from "lucide-react/icons/circle-x";
 import type { DialogueSession } from "@shared/schemas/models";
 import type { MapperConfigUpdate } from "@shared/schemas/contracts";
-import { MAPPER_MODES, MAPPER_PROVIDERS } from "@shared/mapper-options";
+import {
+  detectMapperPreset,
+  isLocalHttpUrl,
+  MAPPER_MODES,
+  MAPPER_PRESETS,
+  MAPPER_PROVIDERS,
+  type MapperPresetId,
+} from "@shared/mapper-options";
 import { api } from "@/lib/api";
-import { keys, useMapperConfig, useSpeechStatus, useVoices } from "@/lib/queries";
+import {
+  keys,
+  useLocalMapperModels,
+  useMapperConfig,
+  useSpeechStatus,
+  useVoices,
+} from "@/lib/queries";
 import { Skeleton } from "@/components/Skeleton";
-import { ErrorBanner, FieldLabel, Select, TextInput } from "@/components/ui/Field";
+import { ErrorBanner, FieldLabel, PasswordInput, Select, TextInput } from "@/components/ui/Field";
 import { FieldError, fieldInputProps } from "@/components/ui/FieldError";
 import { Modal } from "@/components/ui/Modal";
 import { Tooltip } from "@/components/ui/Tooltip";
@@ -49,14 +62,6 @@ const MapperFormSchema = z
   );
 
 type MapperFormValues = z.infer<typeof MapperFormSchema>;
-
-/** Default endpoint and model when switching LLM provider. */
-const PROVIDER_DEFAULTS: Record<string, { baseUrl: string; model: string }> = {
-  "claude-cli": { baseUrl: "local://claude-cli", model: "sonnet" },
-  "codex-cli": { baseUrl: "local://codex-cli", model: "gpt-5.4" },
-  anthropic: { baseUrl: "https://api.anthropic.com/v1", model: "claude-sonnet-4-5" },
-  "openai-compatible": { baseUrl: "https://api.openai.com/v1", model: "gpt-4.1-mini" },
-};
 
 interface SettingsModalProps {
   session: DialogueSession;
@@ -386,79 +391,73 @@ export function SettingsModal({
               selector={(state) => ({
                 mode: state.values.mode,
                 provider: state.values.provider,
+                baseUrl: state.values.baseUrl,
               })}
             >
-              {({ mode, provider }) =>
-                mode === "llm" && (
+              {({ mode, provider, baseUrl }) => {
+                if (mode !== "llm") return null;
+                const activePresetId = detectMapperPreset(provider, baseUrl);
+                const activePreset =
+                  MAPPER_PRESETS.find((p) => p.id === activePresetId) ??
+                  MAPPER_PRESETS[MAPPER_PRESETS.length - 1];
+                const isCli = provider === "claude-cli" || provider === "codex-cli";
+                const isLocalEndpoint = !isCli && isLocalHttpUrl(baseUrl);
+
+                const applyPreset = (presetId: MapperPresetId) => {
+                  const preset = MAPPER_PRESETS.find((p) => p.id === presetId);
+                  if (!preset) return;
+                  form.setFieldValue("provider", preset.provider);
+                  form.setFieldValue("baseUrl", preset.baseUrl);
+                  form.setFieldValue("model", preset.defaultModel);
+                };
+
+                return (
                   <div className="grid sm:grid-cols-2 gap-2.5 pt-1">
-                    <form.Field
-                      name="provider"
-                      listeners={{
-                        onChange: ({ value }) => {
-                          const defaults = PROVIDER_DEFAULTS[value];
-                          if (!defaults) return;
-                          form.setFieldValue("baseUrl", defaults.baseUrl);
-                          form.setFieldValue("model", defaults.model);
-                        },
-                      }}
-                    >
-                      {(field) => (
-                        <div>
-                          <FieldLabel>
-                            Provider
-                          </FieldLabel>
-                          <select
-                            value={field.state.value}
-                            onChange={(e) =>
-                              field.handleChange(
-                                e.target.value as MapperFormValues["provider"]
-                              )
-                            }
-                            className="w-full bg-white border border-stone-200 rounded-lg px-2.5 py-1.5"
-                          >
-                            <option value="claude-cli">
-                              Claude Code CLI (Subscription · $0 API{mapperConfig ? (mapperConfig.claudeCliAvailable ? " ✓" : " — not found") : ""})
+                    <div>
+                      <FieldLabel htmlFor={`${idPrefix}-preset`}>
+                        Provider / Preset
+                      </FieldLabel>
+                      <Select
+                        id={`${idPrefix}-preset`}
+                        value={activePresetId}
+                        onChange={(e) => applyPreset(e.target.value as MapperPresetId)}
+                      >
+                        {MAPPER_PRESETS.map((preset) => {
+                          const cliSuffix =
+                            preset.id === "claude-cli" && mapperConfig
+                              ? mapperConfig.claudeCliAvailable
+                                ? " ✓"
+                                : " — not found"
+                              : preset.id === "codex-cli" && mapperConfig
+                                ? mapperConfig.codexCliAvailable
+                                  ? " ✓"
+                                  : " — not found"
+                                : "";
+                          return (
+                            <option key={preset.id} value={preset.id}>
+                              {preset.label}
+                              {cliSuffix}
                             </option>
-                            <option value="codex-cli">
-                              Codex CLI (Subscription · $0 API{mapperConfig ? (mapperConfig.codexCliAvailable ? " ✓" : " — not found") : ""})
-                            </option>
-                            <option value="openai-compatible">
-                              OpenAI-Compatible (OpenAI / xAI / Ollama)
-                            </option>
-                            <option value="anthropic">Anthropic Messages API</option>
-                          </select>
-                        </div>
-                      )}
-                    </form.Field>
+                          );
+                        })}
+                      </Select>
+                    </div>
 
                     <form.Field name="model">
                       {(field) => (
-                        <div>
-                          <FieldLabel htmlFor={`${idPrefix}-model`}>
-                            Model
-                          </FieldLabel>
-                          <TextInput
-                            {...fieldInputProps(`${idPrefix}-model`, field.state.meta.errors)}
-                            value={field.state.value}
-                            onChange={(e) => field.handleChange(e.target.value)}
-                            onBlur={field.handleBlur}
-                            placeholder={
-                              provider === "claude-cli"
-                                ? "sonnet / opus / haiku"
-                                : provider === "codex-cli"
-                                  ? "gpt-5.4 / gpt-5-mini"
-                                  : "gpt-4.1-mini / grok-3-mini / llama3.2"
-                            }
-                          />
-                          <FieldError
-                            inputId={`${idPrefix}-model`}
-                            errors={field.state.meta.errors}
-                          />
-                        </div>
+                        <MapperModelField
+                          inputId={`${idPrefix}-model`}
+                          value={field.state.value}
+                          errors={field.state.meta.errors}
+                          placeholder={activePreset.modelPlaceholder}
+                          localBaseUrl={isLocalEndpoint ? baseUrl.trim() : null}
+                          onChange={(next) => field.handleChange(next)}
+                          onBlur={field.handleBlur}
+                        />
                       )}
                     </form.Field>
 
-                    {provider !== "claude-cli" && provider !== "codex-cli" && (
+                    {!isCli && (
                       <>
                         <form.Field name="baseUrl">
                           {(field) => (
@@ -484,18 +483,22 @@ export function SettingsModal({
                         <form.Field name="apiKey">
                           {(field) => (
                             <div>
-                              <FieldLabel>
+                              <FieldLabel htmlFor={`${idPrefix}-apiKey`}>
                                 Runtime API Key (memory only, never saved to disk)
                               </FieldLabel>
-                              <TextInput
-                                type="password"
+                              <PasswordInput
+                                id={`${idPrefix}-apiKey`}
                                 value={field.state.value}
                                 onChange={(e) => field.handleChange(e.target.value)}
                                 onBlur={field.handleBlur}
+                                showLabel="Show API key"
+                                hideLabel="Hide API key"
                                 placeholder={
-                                  mapperConfig?.hasApiKey
-                                    ? "•••••••• (configured via env / runtime)"
-                                    : "Optional if using local Ollama or env vars"
+                                  isLocalEndpoint
+                                    ? "Not required for local Ollama / LM Studio"
+                                    : mapperConfig?.hasApiKey
+                                      ? "•••••••• (configured via env / runtime)"
+                                      : "Optional if set via env vars"
                                 }
                               />
                             </div>
@@ -504,8 +507,8 @@ export function SettingsModal({
                       </>
                     )}
                   </div>
-                )
-              }
+                );
+              }}
             </form.Subscribe>
 
             <div className="flex items-center justify-between pt-1">
@@ -577,6 +580,108 @@ export function SettingsModal({
         </section>
       </div>
     </Modal>
+  );
+}
+
+function MapperModelField({
+  inputId,
+  value,
+  errors,
+  placeholder,
+  localBaseUrl,
+  onChange,
+  onBlur,
+}: {
+  inputId: string;
+  value: string;
+  errors: unknown[];
+  placeholder: string;
+  localBaseUrl: string | null;
+  onChange: (next: string) => void;
+  onBlur: () => void;
+}) {
+  const [manualInput, setManualInput] = useState(false);
+  const localModelsQuery = useLocalMapperModels(localBaseUrl);
+  const discovered = localModelsQuery.data;
+  const models = discovered?.models ?? [];
+  const showDropdown = Boolean(localBaseUrl && !manualInput && models.length > 0);
+  const trimmedValue = value.trim();
+  const valueMissingFromList = Boolean(trimmedValue && !models.includes(trimmedValue));
+
+  return (
+    <div>
+      <div className="flex items-center justify-between gap-2 mb-1">
+        <FieldLabel htmlFor={inputId} className="!mb-0">
+          Model
+        </FieldLabel>
+        {localBaseUrl && (
+          <div className="flex items-center gap-1.5 text-[10px]">
+            {localModelsQuery.isLoading || localModelsQuery.isValidating ? (
+              <span className="text-stone-400">Checking local…</span>
+            ) : discovered?.reachable ? (
+              models.length > 0 ? (
+                <>
+                  <span className="text-emerald-700 font-medium">
+                    {models.length} local
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setManualInput((v) => !v)}
+                    className="cursor-pointer text-blue-700 hover:underline"
+                  >
+                    {manualInput ? "List" : "Custom"}
+                  </button>
+                </>
+              ) : (
+                <span className="text-amber-700">No models loaded</span>
+              )
+            ) : (
+              <span className="text-stone-400">Server not detected</span>
+            )}
+            <Tooltip content="Re-check installed local models" label>
+              <button
+                type="button"
+                onClick={() => void localModelsQuery.mutate()}
+                className="cursor-pointer text-stone-400 hover:text-stone-800 p-0.5 rounded"
+              >
+                <RefreshCw
+                  className={`w-3 h-3 ${localModelsQuery.isValidating ? "animate-spin" : ""}`}
+                />
+              </button>
+            </Tooltip>
+          </div>
+        )}
+      </div>
+
+      {showDropdown ? (
+        <Select
+          {...fieldInputProps(inputId, errors)}
+          className="font-mono-code"
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          onBlur={onBlur}
+        >
+          {!trimmedValue && <option value="">Select a local model…</option>}
+          {valueMissingFromList && (
+            <option value={value}>{value} (not currently loaded)</option>
+          )}
+          {models.map((m) => (
+            <option key={m} value={m}>
+              {m}
+            </option>
+          ))}
+        </Select>
+      ) : (
+        <TextInput
+          {...fieldInputProps(inputId, errors)}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          onBlur={onBlur}
+          placeholder={placeholder}
+        />
+      )}
+      <FieldError inputId={inputId} errors={errors} />
+    </div>
   );
 }
 

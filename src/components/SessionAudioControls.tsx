@@ -1,5 +1,4 @@
 import { useState } from "react";
-import Play from "lucide-react/icons/play";
 import Scissors from "lucide-react/icons/scissors";
 import Square from "lucide-react/icons/square";
 import type { DialogueSession, SessionAudioMeta } from "@shared/schemas/models";
@@ -64,16 +63,6 @@ export function SessionAudioControls({
           </button>
         ) : (
           <div className="flex items-center gap-1.5 flex-wrap">
-            <button
-              type="button"
-              onClick={() => onTranscribeSavedAudio(0)}
-              className="cursor-pointer inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-stone-900 text-white text-[11px] font-semibold hover:bg-stone-800 transition"
-            >
-              <Play className="w-3 h-3 fill-current text-amber-400" />
-              {session.turns.length > 0
-                ? "Re-diarize & Map from 0:00"
-                : "Diarize & Map Audio"}
-            </button>
             {playheadSec >= 3 && (
               <Tooltip content="Start diarizing and mapping from the current audio playhead position">
                 <button

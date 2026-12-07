@@ -1011,6 +1011,147 @@ export class SessionStore {
     return added;
   }
 
+  /**
+   * Merges fragmented turns and applies speaker reassignments from `fixTranscript`,
+   * preserving timestamps, word timings, and all IBIS node / host-context provenance links.
+   */
+  applyTranscriptFixes(
+    sessionId: string,
+    groups: Array<{ turnIds: string[]; speakerId?: string; text?: string }>
+  ):
+    | {
+        session: DialogueSession;
+        beforeCount: number;
+        afterCount: number;
+        mergedCount: number;
+        reassignedCount: number;
+        replacedBy: Map<string, string>;
+      }
+    | undefined {
+    const session = this.sessions.get(sessionId);
+    if (!session) return undefined;
+
+    const beforeCount = session.turns.length;
+    if (beforeCount === 0) {
+      return {
+        session,
+        beforeCount: 0,
+        afterCount: 0,
+        mergedCount: 0,
+        reassignedCount: 0,
+        replacedBy: new Map(),
+      };
+    }
+
+    const turnById = new Map(session.turns.map((t) => [t.id, t]));
+    const validSpeakerIds = new Set(session.speakers.map((s) => s.id));
+    const consumed = new Set<string>();
+    const replacedBy = new Map<string, string>();
+    const nextTurns: TranscriptTurn[] = [];
+    let reassignedCount = 0;
+
+    for (const grp of groups) {
+      const members = grp.turnIds
+        .filter((id) => turnById.has(id) && !consumed.has(id))
+        .map((id) => turnById.get(id)!);
+      if (members.length === 0) continue;
+
+      for (const m of members) consumed.add(m.id);
+      const first = members[0];
+      const speakerId =
+        grp.speakerId && validSpeakerIds.has(grp.speakerId)
+          ? grp.speakerId
+          : first.speakerId;
+
+      for (const m of members) {
+        replacedBy.set(m.id, first.id);
+        if (m.speakerId !== speakerId) reassignedCount++;
+      }
+
+      const mergedWords = members.flatMap((m) => m.words ?? []);
+      const overlapSpeakers = Array.from(
+        new Set(members.flatMap((m) => m.overlapWith ?? []))
+      ).filter((id) => id !== speakerId);
+
+      nextTurns.push({
+        ...first,
+        speakerId,
+        text: grp.text?.trim() || members.map((m) => m.text).join(" "),
+        startSec: Math.min(...members.map((m) => m.startSec)),
+        endSec: Math.max(...members.map((m) => m.endSec)),
+        overlap: members.some((m) => m.overlap) || undefined,
+        overlapWith: overlapSpeakers.length > 0 ? overlapSpeakers : undefined,
+        words: mergedWords.length > 0 ? mergedWords : undefined,
+        mapped: members.every((m) => m.mapped),
+      });
+    }
+
+    // Preserve any turns omitted by the model so content is never lost
+    for (const t of session.turns) {
+      if (!consumed.has(t.id)) {
+        replacedBy.set(t.id, t.id);
+        nextTurns.push(t);
+      }
+    }
+
+    const nextTurnById = new Map(nextTurns.map((t) => [t.id, t]));
+    const remapTurnIds = (ids: string[]) =>
+      Array.from(
+        new Set(
+          ids
+            .map((tid) => replacedBy.get(tid) ?? tid)
+            .filter((tid) => nextTurnById.has(tid))
+        )
+      );
+
+    for (const node of session.nodes) {
+      if (node.turnIds.length > 0) {
+        node.turnIds = remapTurnIds(node.turnIds);
+        const derivedSpeakers = Array.from(
+          new Set(
+            node.turnIds
+              .map((tid) => nextTurnById.get(tid)?.speakerId)
+              .filter((id): id is string => Boolean(id))
+          )
+        );
+        if (derivedSpeakers.length > 0) {
+          node.speakerIds = derivedSpeakers;
+        }
+      }
+    }
+
+    for (const hc of session.hostContext || []) {
+      if (hc.turnIds.length > 0) {
+        hc.turnIds = remapTurnIds(hc.turnIds);
+        const derivedSpeakers = Array.from(
+          new Set(
+            hc.turnIds
+              .map((tid) => nextTurnById.get(tid)?.speakerId)
+              .filter((id): id is string => Boolean(id))
+          )
+        );
+        if (derivedSpeakers.length > 0) {
+          hc.speakerIds = derivedSpeakers;
+        }
+      }
+    }
+
+    session.turns = nextTurns;
+    session.updatedAt = nowIso();
+    this.persist();
+    this.broadcast(session.id, { type: "session.snapshot", session });
+
+    const afterCount = nextTurns.length;
+    return {
+      session,
+      beforeCount,
+      afterCount,
+      mergedCount: Math.max(0, beforeCount - afterCount),
+      reassignedCount,
+      replacedBy,
+    };
+  }
+
   applyMapOps(
     sessionId: string,
     batch: IBISOpBatch
@@ -1116,8 +1257,9 @@ export class SessionStore {
         case "move_node": {
           const node = nodeMap.get(op.id);
           if (!node) break;
-          const nextParent =
-            op.parentId && nodeMap.has(op.parentId) ? op.parentId : null;
+          // Non-null parentId that doesn't exist is a bad reference (not a request to detach to root)
+          if (op.parentId !== null && !nodeMap.has(op.parentId)) break;
+          const nextParent = op.parentId;
           if (!wouldCreateCycle(node.id, nextParent)) {
             node.parentId = nextParent;
             const parent = nextParent ? nodeMap.get(nextParent) ?? null : null;

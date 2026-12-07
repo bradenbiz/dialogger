@@ -78,13 +78,11 @@ export function SessionMenu({
               const isDefaultTitle =
                 s.title === "New Dialogue Map" ||
                 s.title === "Untitled Dialogue Map";
-              // A blank session is still deletable. Only block deleting
-              // the LAST session when it is blank and has a custom title
-              // (deleting it would lose the title for nothing); a blank
-              // last session with a default title just recreates an
-              // identical blank session, so it stays deletable.
+              // Deleting the last session recreates a fresh default blank session,
+              // so only disable delete when this is the sole session, still has a
+              // default title, and has no nodes or turns yet.
               const cannotDelete =
-                (sessions?.length ?? 0) === 1 && isBlank && !isDefaultTitle;
+                (sessions?.length ?? 0) === 1 && isBlank && isDefaultTitle;
               const deleteButton = (
                 <button
                   type="button"

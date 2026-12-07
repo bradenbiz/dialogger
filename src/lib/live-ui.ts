@@ -10,12 +10,15 @@ export interface SpeechStatus {
   speechStageStartedAt?: number;
   mapperBusy: boolean;
   mapperMessage?: string;
+  mapperProgress?: number;
+  fixingTranscript: boolean;
 }
 
 const EMPTY: SpeechStatus = {
   isTranscribing: false,
   isDemoRunning: false,
   mapperBusy: false,
+  fixingTranscript: false,
 };
 
 type StatusPatch =
@@ -143,6 +146,14 @@ export function useMapperBusy(sessionId: string | undefined): boolean {
   );
 }
 
+export function useFixingTranscript(sessionId: string | undefined): boolean {
+  return useSessionSnapshot(
+    sessionId,
+    statusListeners,
+    () => getSpeechStatus(sessionId).fixingTranscript
+  );
+}
+
 export function usePartialText(sessionId: string | undefined): string {
   return useSessionSnapshot(sessionId, partialListeners, () =>
     sessionId ? (partialBySession.get(sessionId) ?? "") : ""
@@ -155,6 +166,39 @@ export function useListening(): boolean {
     return () => listenListeners.delete(fn);
   }, []);
   return useSyncExternalStore(subscribe, getListening, getListening);
+}
+
+/** True while an empty session has live mic, transcription, demo, mapper, or partial caption activity. */
+export function useHasLiveActivity(sessionId: string | undefined): boolean {
+  const subscribe = useCallback(
+    (fn: () => void) => {
+      if (!sessionId) return () => {};
+      listenListeners.add(fn);
+      const unsubStatus = subscribeMap(statusListeners, sessionId, fn);
+      const unsubPartial = subscribeMap(partialListeners, sessionId, fn);
+      return () => {
+        listenListeners.delete(fn);
+        unsubStatus();
+        unsubPartial();
+      };
+    },
+    [sessionId]
+  );
+  const get = () => {
+    if (!sessionId) return false;
+    if (listening) return true;
+    const status = getSpeechStatus(sessionId);
+    if (
+      status.isTranscribing ||
+      status.isDemoRunning ||
+      status.mapperBusy ||
+      status.fixingTranscript
+    ) {
+      return true;
+    }
+    return Boolean(partialBySession.get(sessionId));
+  };
+  return useSyncExternalStore(subscribe, get, get);
 }
 
 /** Seconds spent in the current indeterminate speech stage. Ticks only this component. */

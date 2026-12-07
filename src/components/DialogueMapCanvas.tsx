@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ChevronRight from "lucide-react/icons/chevron-right";
 import Compass from "lucide-react/icons/compass";
+import FileAudio from "lucide-react/icons/file-audio";
+import FileText from "lucide-react/icons/file-text";
 import Maximize2 from "lucide-react/icons/maximize-2";
 import Minus from "lucide-react/icons/minus";
 import Play from "lucide-react/icons/play";
 import Plus from "lucide-react/icons/plus";
-import Upload from "lucide-react/icons/upload";
 import { YoutubeIcon as Youtube } from "@/components/YoutubeIcon";
 import {
   type DialogueSession,
@@ -30,6 +31,7 @@ interface DialogueMapCanvasProps {
   onQuickAddChild: (parentId: string | null, type: IBISNodeType) => void;
   onStartDemo: () => void;
   onTriggerUpload: () => void;
+  onTriggerTranscriptUpload: () => void;
   onOpenYouTube: () => void;
 }
 
@@ -53,6 +55,7 @@ export function DialogueMapCanvas({
   onQuickAddChild,
   onStartDemo,
   onTriggerUpload,
+  onTriggerTranscriptUpload,
   onOpenYouTube,
 }: DialogueMapCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -197,6 +200,7 @@ export function DialogueMapCanvas({
   }, [highlightedNodeIds, panToNode]);
 
   const handleWheel = (e: React.WheelEvent) => {
+    if (session.nodes.length === 0) return;
     e.preventDefault();
     const el = containerRef.current;
     if (!el) return;
@@ -219,6 +223,7 @@ export function DialogueMapCanvas({
   };
 
   const handlePointerDown = (e: React.PointerEvent) => {
+    if (session.nodes.length === 0) return;
     if ((e.target as HTMLElement).closest("[data-ibis-node]")) return;
     // Interactive elements inside the canvas (empty-state card buttons, node
     // controls) must receive their clicks: starting a drag here captures the
@@ -277,62 +282,126 @@ export function DialogueMapCanvas({
           onSelectNode(null);
         }
       }}
-      className="flex-1 relative overflow-hidden canvas-dot-grid select-none cursor-grab active:cursor-grabbing"
+      className={`flex-1 relative overflow-hidden canvas-dot-grid select-none ${
+        session.nodes.length > 0 ? "cursor-grab active:cursor-grabbing" : ""
+      }`}
     >
       {/* Empty State — Authentic Conklin Dialogue Mapping Onboarding */}
       {session.nodes.length === 0 ? (
-        <div className="absolute inset-0 flex items-center justify-center p-8 pointer-events-none">
-          <div className="max-w-xl bg-white/95 backdrop-blur border border-stone-200 rounded-2xl shadow-sm p-8 text-center pointer-events-auto">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-50 border border-blue-200 text-blue-800 text-xs font-semibold mb-4">
-              Jeffrey Conklin&apos;s Dialogue Mapping (IBIS)
+        <div className="absolute inset-0 flex items-center justify-center p-6 sm:p-8 overflow-y-auto">
+          <div className="w-full max-w-lg bg-white/95 backdrop-blur border border-stone-200 rounded-2xl shadow-sm p-7 sm:p-8 space-y-5">
+            <div className="space-y-2.5 text-center">
+              <div className="inline-flex items-center px-3 py-1 rounded-full bg-blue-50 border border-blue-200 text-blue-800 text-xs font-semibold">
+                Jeffrey Conklin&apos;s Dialogue Mapping (IBIS)
+              </div>
+              <h1 className="font-display text-2xl font-semibold text-stone-900 tracking-tight leading-snug">
+                Turn messy conversations into shared understanding
+              </h1>
+              <p className="text-[13px] text-stone-500 leading-relaxed">
+                Distill live speech, recordings, or agent updates into{" "}
+                <strong className="text-blue-700 font-semibold">Questions (?)</strong>,{" "}
+                <strong className="text-amber-700 font-semibold">Ideas (💡)</strong>,{" "}
+                <strong className="text-emerald-700 font-semibold">Pros (+)</strong>,{" "}
+                <strong className="text-rose-700 font-semibold">Cons (−)</strong>, and{" "}
+                <strong className="text-indigo-700 font-semibold">Decisions (✓)</strong>.
+              </p>
             </div>
-            <h1 className="font-display text-2xl font-semibold text-stone-900 mb-2">
-              Turn messy conversations into shared understanding
-            </h1>
-            <p className="text-sm text-stone-600 leading-relaxed mb-6">
-              As speakers talk (via local <strong>Nemotron 3 Diarization</strong> +{" "}
-              <strong>Parakeet TDT v3 / Nemotron 3.5</strong>) or as an AI agent
-              pushes updates, Dialogger distills the discussion live into{" "}
-              <strong className="text-blue-700">Questions (?)</strong>,{" "}
-              <strong className="text-amber-700">Ideas (💡)</strong>,{" "}
-              <strong className="text-emerald-700">Pros (+)</strong>,{" "}
-              <strong className="text-rose-700">Cons (−)</strong>, and{" "}
-              <strong className="text-indigo-700">Decisions (✓)</strong>.
-            </p>
 
-            <div className="flex flex-wrap items-center justify-center gap-2.5">
+            <div className="space-y-2">
               <button
                 type="button"
                 onClick={onOpenYouTube}
                 {...preloadOnIntent("youtube")}
-                className="cursor-pointer inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold bg-stone-900 text-white hover:bg-stone-800 transition shadow-xs"
+                className="group cursor-pointer w-full flex items-center gap-3.5 px-3.5 py-3 rounded-xl border border-stone-900 bg-stone-900 text-white hover:bg-stone-800 transition text-left"
               >
-                <Youtube className="w-4 h-4 text-rose-400" />
-                Try a YouTube Link
+                <span className="w-9 h-9 rounded-lg bg-white/10 text-rose-400 flex items-center justify-center shrink-0">
+                  <Youtube className="w-4.5 h-4.5" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-semibold leading-tight">
+                    Import from YouTube
+                  </span>
+                  <span className="block text-xs text-stone-300 mt-0.5 truncate">
+                    Download audio, diarize speakers locally, and map live
+                  </span>
+                </span>
+                <ChevronRight className="w-4 h-4 text-stone-400 group-hover:text-white group-hover:translate-x-0.5 transition shrink-0" />
               </button>
+
               <button
                 type="button"
                 onClick={onTriggerUpload}
-                className="cursor-pointer inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium bg-white border border-stone-300 text-stone-800 hover:bg-stone-50 transition"
+                className="group cursor-pointer w-full flex items-center gap-3.5 px-3.5 py-3 rounded-xl border border-stone-200 bg-white text-stone-800 hover:bg-stone-50 hover:border-stone-300 transition text-left"
               >
-                <Upload className="w-4 h-4 text-stone-500" />
-                Audio File
+                <span className="w-9 h-9 rounded-lg bg-stone-100 text-stone-600 flex items-center justify-center shrink-0">
+                  <FileAudio className="w-4 h-4" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-semibold text-stone-900 leading-tight">
+                    Upload an Audio File
+                  </span>
+                  <span className="block text-xs text-stone-500 mt-0.5 truncate">
+                    Transcribe &amp; diarize local audio with Parakeet + Nemotron 3
+                  </span>
+                </span>
+                <ChevronRight className="w-4 h-4 text-stone-400 group-hover:text-stone-700 group-hover:translate-x-0.5 transition shrink-0" />
               </button>
+
+              <button
+                type="button"
+                onClick={onTriggerTranscriptUpload}
+                className="group cursor-pointer w-full flex items-center gap-3.5 px-3.5 py-3 rounded-xl border border-stone-200 bg-white text-stone-800 hover:bg-stone-50 hover:border-stone-300 transition text-left"
+              >
+                <span className="w-9 h-9 rounded-lg bg-stone-100 text-stone-600 flex items-center justify-center shrink-0">
+                  <FileText className="w-4 h-4" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-semibold text-stone-900 leading-tight">
+                    Upload a Transcript
+                  </span>
+                  <span className="block text-xs text-stone-500 mt-0.5 truncate">
+                    Import .txt, .vtt, .srt, .md, or .json with or without speakers &amp; timestamps
+                  </span>
+                </span>
+                <ChevronRight className="w-4 h-4 text-stone-400 group-hover:text-stone-700 group-hover:translate-x-0.5 transition shrink-0" />
+              </button>
+
               <button
                 type="button"
                 onClick={onStartDemo}
-                className="cursor-pointer inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium bg-white border border-stone-300 text-stone-800 hover:bg-stone-50 transition"
+                className="group cursor-pointer w-full flex items-center gap-3.5 px-3.5 py-3 rounded-xl border border-stone-200 bg-white text-stone-800 hover:bg-amber-50/50 hover:border-amber-200 transition text-left"
               >
-                <Play className="w-4 h-4 fill-current text-amber-500" />
-                Silent Demo
+                <span className="w-9 h-9 rounded-lg bg-amber-50 border border-amber-200/70 text-amber-600 flex items-center justify-center shrink-0">
+                  <Play className="w-4 h-4 fill-current" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-semibold text-stone-900 leading-tight">
+                    Silent Demo
+                  </span>
+                  <span className="block text-xs text-stone-500 mt-0.5 truncate">
+                    Replay a multi-speaker wicked problem to see IBIS mapping live
+                  </span>
+                </span>
+                <ChevronRight className="w-4 h-4 text-stone-400 group-hover:text-amber-700 group-hover:translate-x-0.5 transition shrink-0" />
               </button>
+
               <button
                 type="button"
                 onClick={() => onQuickAddChild(null, "question")}
-                className="cursor-pointer inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-medium bg-blue-50 border border-blue-200 text-blue-800 hover:bg-blue-100 transition"
+                className="group cursor-pointer w-full flex items-center gap-3.5 px-3.5 py-3 rounded-xl border border-blue-200 bg-blue-50/70 text-blue-950 hover:bg-blue-100/70 hover:border-blue-300 transition text-left"
               >
-                <Plus className="w-4 h-4" />
-                Root Question
+                <span className="w-9 h-9 rounded-lg bg-blue-100 text-blue-700 flex items-center justify-center shrink-0">
+                  <Plus className="w-4.5 h-4.5" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-semibold text-blue-950 leading-tight">
+                    Root Question
+                  </span>
+                  <span className="block text-xs text-blue-800/75 mt-0.5 truncate">
+                    Start from scratch by placing an opening question (?) on the map
+                  </span>
+                </span>
+                <ChevronRight className="w-4 h-4 text-blue-500 group-hover:text-blue-800 group-hover:translate-x-0.5 transition shrink-0" />
               </button>
             </div>
           </div>
@@ -461,79 +530,81 @@ export function DialogueMapCanvas({
         </div>
       )}
 
-      {/* Floating Canvas Controls (Bottom Right) */}
-      <div className="absolute bottom-4 right-4 z-20 flex items-center gap-1.5 bg-white/95 backdrop-blur border border-stone-200 rounded-xl shadow-sm p-1">
-        <Tooltip content="Add a new root Question (?)">
-          <button
-            type="button"
-            onClick={() => onQuickAddChild(null, "question")}
-            className="cursor-pointer inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-blue-700 hover:bg-blue-50 transition"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Question</span>
-          </button>
-        </Tooltip>
+      {/* Floating Canvas Controls (Bottom Right — hidden until map has nodes) */}
+      {session.nodes.length > 0 && (
+        <div className="absolute bottom-4 right-4 z-20 flex items-center gap-1.5 bg-white/95 backdrop-blur border border-stone-200 rounded-xl shadow-sm p-1">
+          <Tooltip content="Add a new root Question (?)">
+            <button
+              type="button"
+              onClick={() => onQuickAddChild(null, "question")}
+              className="cursor-pointer inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-blue-700 hover:bg-blue-50 transition"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Question</span>
+            </button>
+          </Tooltip>
 
-        <div className="w-px h-5 bg-stone-200" />
+          <div className="w-px h-5 bg-stone-200" />
 
-        <Tooltip content="Automatically frame new nodes as they arrive live">
-          <button
-            type="button"
-            onClick={() => setFollowLive((v) => !v)}
-            className={`cursor-pointer inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium transition ${
-              followLive
-                ? "bg-blue-50 text-blue-700"
-                : "text-stone-500 hover:bg-stone-100"
-            }`}
-          >
-            <Compass className="w-3.5 h-3.5" />
-            <span>Follow</span>
-          </button>
-        </Tooltip>
+          <Tooltip content="Automatically frame new nodes as they arrive live">
+            <button
+              type="button"
+              onClick={() => setFollowLive((v) => !v)}
+              className={`cursor-pointer inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium transition ${
+                followLive
+                  ? "bg-blue-50 text-blue-700"
+                  : "text-stone-500 hover:bg-stone-100"
+              }`}
+            >
+              <Compass className="w-3.5 h-3.5" />
+              <span>Follow</span>
+            </button>
+          </Tooltip>
 
-        <div className="w-px h-5 bg-stone-200" />
+          <div className="w-px h-5 bg-stone-200" />
 
-        <Tooltip content="Zoom out" label>
-          <button
-            type="button"
-            onClick={() => {
-              transformRef.current = {
-                ...transformRef.current,
-                scale: Math.max(0.25, transformRef.current.scale / 1.15),
-              };
-              paintTransform(true);
-            }}
-            className="cursor-pointer p-1.5 rounded-lg text-stone-600 hover:bg-stone-100"
-          >
-            <Minus className="w-3.5 h-3.5" />
-          </button>
-        </Tooltip>
-        <ZoomReadout sink={zoomSink} />
-        <Tooltip content="Zoom in" label>
-          <button
-            type="button"
-            onClick={() => {
-              transformRef.current = {
-                ...transformRef.current,
-                scale: Math.min(2, transformRef.current.scale * 1.15),
-              };
-              paintTransform(true);
-            }}
-            className="cursor-pointer p-1.5 rounded-lg text-stone-600 hover:bg-stone-100"
-          >
-            <Plus className="w-3.5 h-3.5" />
-          </button>
-        </Tooltip>
-        <Tooltip content="Fit entire Dialogue Map to screen" label>
-          <button
-            type="button"
-            onClick={fitView}
-            className="cursor-pointer p-1.5 rounded-lg text-stone-600 hover:bg-stone-100"
-          >
-            <Maximize2 className="w-3.5 h-3.5" />
-          </button>
-        </Tooltip>
-      </div>
+          <Tooltip content="Zoom out" label>
+            <button
+              type="button"
+              onClick={() => {
+                transformRef.current = {
+                  ...transformRef.current,
+                  scale: Math.max(0.25, transformRef.current.scale / 1.15),
+                };
+                paintTransform(true);
+              }}
+              className="cursor-pointer p-1.5 rounded-lg text-stone-600 hover:bg-stone-100"
+            >
+              <Minus className="w-3.5 h-3.5" />
+            </button>
+          </Tooltip>
+          <ZoomReadout sink={zoomSink} />
+          <Tooltip content="Zoom in" label>
+            <button
+              type="button"
+              onClick={() => {
+                transformRef.current = {
+                  ...transformRef.current,
+                  scale: Math.min(2, transformRef.current.scale * 1.15),
+                };
+                paintTransform(true);
+              }}
+              className="cursor-pointer p-1.5 rounded-lg text-stone-600 hover:bg-stone-100"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+          </Tooltip>
+          <Tooltip content="Fit entire Dialogue Map to screen" label>
+            <button
+              type="button"
+              onClick={fitView}
+              className="cursor-pointer p-1.5 rounded-lg text-stone-600 hover:bg-stone-100"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+            </button>
+          </Tooltip>
+        </div>
+      )}
     </div>
   );
 }
