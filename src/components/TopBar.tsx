@@ -4,6 +4,7 @@ import { Tooltip } from "@/components/ui/Tooltip";
 import Bot from "lucide-react/icons/bot";
 import ChevronDown from "lucide-react/icons/chevron-down";
 import Download from "lucide-react/icons/download";
+import HelpCircle from "lucide-react/icons/circle-question-mark";
 import Inbox from "lucide-react/icons/inbox";
 import Loader2 from "lucide-react/icons/loader-circle";
 import Mic from "lucide-react/icons/mic";
@@ -15,6 +16,7 @@ import type { InboxItem, InboxSummary } from "@/lib/inbox";
 import { preloadOnIntent } from "@/components/panels";
 import { Skeleton } from "@/components/Skeleton";
 import { formatTime } from "@/lib/format";
+import { DIALOGUE_MAPPING_INTRO_URL } from "@/lib/links";
 import { lazyWithPreload } from "@/lib/lazy";
 import {
   subscribeMicLevel,
@@ -331,6 +333,18 @@ export function TopBar({
             )}
           </Menu>
         </div>
+
+        {/* What is dialogue mapping? */}
+        <Tooltip content="What is dialogue mapping?" label>
+          <a
+            href={DIALOGUE_MAPPING_INTRO_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="hidden sm:block p-1.5 rounded-lg bg-white border border-stone-200 text-stone-600 hover:bg-stone-50 hover:text-stone-900 transition"
+          >
+            <HelpCircle className="w-4 h-4" />
+          </a>
+        </Tooltip>
 
         {/* Settings */}
         <Tooltip content="Speech models (Nemotron 3 / Parakeet) & Dialogue Mapper settings" label>

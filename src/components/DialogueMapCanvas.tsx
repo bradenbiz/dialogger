@@ -16,6 +16,7 @@ import {
 import { IBIS_NODE_META, LEGAL_IBIS_CHILDREN, type ConklinMapStats } from "@shared/ibis";
 import { computeDialogueMapLayout, type PositionedNode } from "@/lib/layout";
 import { preloadNodeEditor, preloadOnIntent } from "@/components/panels";
+import { DIALOGUE_MAPPING_INTRO_URL } from "@/lib/links";
 import type { FacilitationLens } from "./ConklinMetrics";
 import { Tooltip } from "@/components/ui/Tooltip";
 
@@ -291,9 +292,16 @@ export function DialogueMapCanvas({
         <div className="absolute inset-0 flex items-center justify-center p-6 sm:p-8 overflow-y-auto">
           <div className="w-full max-w-lg bg-white/95 backdrop-blur border border-stone-200 rounded-2xl shadow-sm p-7 sm:p-8 space-y-5">
             <div className="space-y-2.5 text-center">
-              <div className="inline-flex items-center px-3 py-1 rounded-full bg-blue-50 border border-blue-200 text-blue-800 text-xs font-semibold">
-                Jeffrey Conklin&apos;s Dialogue Mapping (IBIS)
-              </div>
+              <a
+                href={DIALOGUE_MAPPING_INTRO_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-50 border border-blue-200 text-blue-800 text-xs font-semibold hover:bg-blue-100 hover:border-blue-300 transition"
+              >
+                <Play className="w-3 h-3 fill-current shrink-0" />
+                What is dialogue mapping?
+                <span className="hidden sm:inline font-normal text-blue-700/80">4-min video by Jeff Conklin</span>
+              </a>
               <h1 className="font-display text-2xl font-semibold text-stone-900 tracking-tight leading-snug">
                 Turn messy conversations into shared understanding
               </h1>

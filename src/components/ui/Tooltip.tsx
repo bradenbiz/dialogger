@@ -12,6 +12,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import {
+  arrow,
   autoUpdate,
   flip,
   offset,
@@ -19,6 +20,9 @@ import {
   useFloating,
   type Placement,
 } from "@floating-ui/react-dom";
+
+/** The side of the tooltip that faces its trigger, where the arrow goes. */
+const ARROW_SIDE = { top: "bottom", bottom: "top", left: "right", right: "left" } as const;
 
 const OPEN_DELAY_MS = 400;
 
@@ -58,14 +62,28 @@ export function Tooltip({ content, label = false, placement = "bottom", children
   const [open, setOpen] = useState(false);
   const id = useId();
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const { refs, floatingStyles, elements } = useFloating({
+  const arrowRef = useRef<HTMLDivElement>(null);
+  const {
+    refs,
+    floatingStyles,
+    elements,
+    middlewareData,
+    placement: finalPlacement,
+  } = useFloating({
     open,
     placement,
     strategy: "fixed",
     transform: false,
     whileElementsMounted: autoUpdate,
-    middleware: [offset(6), flip({ padding: 8 }), shift({ padding: 8 })],
+    // The arrow points at the trigger even when shift() slides the tooltip away from an edge
+    middleware: [
+      offset(8),
+      flip({ padding: 8 }),
+      shift({ padding: 8 }),
+      arrow({ element: arrowRef, padding: 6 }),
+    ],
   });
+  const arrowSide = ARROW_SIDE[finalPlacement.split("-")[0] as keyof typeof ARROW_SIDE];
 
   const show = (delay: number) => {
     clearTimeout(timer.current);
@@ -134,6 +152,16 @@ export function Tooltip({ content, label = false, placement = "bottom", children
             style={floatingStyles}
             className="z-[1000] pointer-events-none max-w-xs rounded-md bg-stone-900 px-2 py-1 text-[11px] font-medium leading-snug text-white shadow-lg"
           >
+            <div
+              ref={arrowRef}
+              aria-hidden
+              className="absolute w-2 h-2 rotate-45 bg-stone-900"
+              style={{
+                left: middlewareData.arrow?.x,
+                top: middlewareData.arrow?.y,
+                [arrowSide]: -4,
+              }}
+            />
             {content}
           </div>,
           root ?? document.body
