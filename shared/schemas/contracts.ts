@@ -108,6 +108,17 @@ export const MapperConfigUpdateSchema = named(
 );
 export type MapperConfigUpdate = z.infer<typeof MapperConfigUpdateSchema>;
 
+export const LocalModelsResponseSchema = named(
+  "LocalModelsResponse",
+  z.object({
+    reachable: z.boolean(),
+    models: z.array(z.string()),
+    error: z.string().optional(),
+  }),
+  "Models discovered from a local OpenAI-compatible or Ollama server."
+);
+export type LocalModelsResponse = z.infer<typeof LocalModelsResponseSchema>;
+
 export const ConklinPromptResponseSchema = named(
   "ConklinPromptResponse",
   z.object({
@@ -242,6 +253,45 @@ export const AppendTurnsResponseSchema = named(
 );
 export type AppendTurnsResponse = z.infer<typeof AppendTurnsResponseSchema>;
 
+export const ImportTranscriptRequestSchema = named(
+  "ImportTranscriptRequest",
+  z.object({
+    text: z.string().min(1).max(5_000_000),
+    filename: z.string().max(240).optional(),
+    autoMap: z.boolean().optional(),
+  }),
+  "Raw transcript text (.txt, .vtt, .srt, .md, or .json) to parse into turns."
+);
+export type ImportTranscriptRequest = z.infer<typeof ImportTranscriptRequestSchema>;
+
+export const ImportTranscriptResponseSchema = named(
+  "ImportTranscriptResponse",
+  z.object({
+    added: z.array(TranscriptTurnSchema),
+    format: z.enum(["vtt", "srt", "json", "text"]),
+    session: DialogueSessionSchema,
+  })
+);
+export type ImportTranscriptResponse = z.infer<typeof ImportTranscriptResponseSchema>;
+
+export const FixTranscriptResponseSchema = named(
+  "FixTranscriptResponse",
+  z.object({
+    beforeCount: z.number().int(),
+    afterCount: z.number().int(),
+    mergedCount: z.number().int(),
+    reassignedCount: z.number().int(),
+    summary: z.string(),
+    inProgress: z
+      .boolean()
+      .optional()
+      .describe("True when background LLM diarization cleanup is continuing window by window over SSE"),
+    session: DialogueSessionSchema,
+  }),
+  "Result of transcript cleanup (merging split sentences and fixing diarization glitches)."
+);
+export type FixTranscriptResponse = z.infer<typeof FixTranscriptResponseSchema>;
+
 export const UpdateTurnRequestSchema = named(
   "UpdateTurnRequest",
   z.object({
@@ -280,6 +330,15 @@ export const TranscribeSavedAudioRequestSchema = named(
   })
 );
 export type TranscribeSavedAudioRequest = z.infer<typeof TranscribeSavedAudioRequestSchema>;
+
+export const DiarizeSavedAudioRequestSchema = named(
+  "DiarizeSavedAudioRequest",
+  z.object({
+    diarizationModel: z.string().optional(),
+  }),
+  "Re-run speaker diarization over the saved audio and update the existing turns' speaker labels."
+);
+export type DiarizeSavedAudioRequest = z.infer<typeof DiarizeSavedAudioRequestSchema>;
 
 export const TrimAudioRequestSchema = named(
   "TrimAudioRequest",
@@ -351,6 +410,10 @@ export const MapAnalyzeRequestSchema = named(
   "MapAnalyzeRequest",
   z.object({
     remapAll: z.boolean().optional().describe("Clear the map first and remap every turn"),
+    chunked: z
+      .boolean()
+      .optional()
+      .describe("Map unmapped turns progressively in background chunks with SSE progress"),
   })
 );
 export type MapAnalyzeRequest = z.infer<typeof MapAnalyzeRequestSchema>;

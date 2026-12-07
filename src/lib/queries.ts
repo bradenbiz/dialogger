@@ -10,6 +10,7 @@ export const keys = {
   session: (id: string) => ["session", id] as const,
   speechStatus: ["speech", "status"] as const,
   mapperConfig: ["mapper", "config"] as const,
+  localMapperModels: (baseUrl: string) => ["mapper", "models", baseUrl] as const,
   voices: ["voices"] as const,
 };
 
@@ -126,6 +127,17 @@ export function useSpeechStatus() {
 
 export function useMapperConfig() {
   return useSWR(keys.mapperConfig, () => api.getMapperConfig());
+}
+
+export function useLocalMapperModels(baseUrl: string | null) {
+  return useSWR(
+    baseUrl ? keys.localMapperModels(baseUrl) : null,
+    ([, , url]: readonly [string, string, string]) => api.listLocalMapperModels(url),
+    {
+      revalidateOnFocus: false,
+      shouldRetryOnError: false,
+    }
+  );
 }
 
 export function useVoices() {

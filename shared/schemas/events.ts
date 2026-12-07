@@ -55,6 +55,7 @@ export const SessionSSEEventSchema = named(
       type: z.literal("mapper.status"),
       status: z.enum(["idle", "analyzing", "warning", "error"]),
       message: z.string().optional(),
+      progress: z.number().min(0).max(1).optional(),
     }),
     z.object({
       type: z.literal("speech.status"),

@@ -68,7 +68,13 @@ export function cancelActiveTranscribe(sessionId: string): boolean {
 
 export function enqueueMapRun(
   sessionId: string,
-  options?: { force?: boolean; turnIds?: string[] }
+  options?: {
+    force?: boolean;
+    turnIds?: string[];
+    statusMessage?: string;
+    progress?: number;
+    keepBusyAfter?: boolean;
+  }
 ): Promise<void> {
   const prev = mapQueues.get(sessionId) || Promise.resolve();
   const next = prev
@@ -88,7 +94,10 @@ export function enqueueMapRun(
       sessionStore.broadcast(sessionId, {
         type: "mapper.status",
         status: "analyzing",
-        message: `Mapping ${unmapped.length} new turn${unmapped.length === 1 ? "" : "s"}…`,
+        message:
+          options?.statusMessage ??
+          `Mapping ${unmapped.length} new turn${unmapped.length === 1 ? "" : "s"}…`,
+        ...(options?.progress !== undefined ? { progress: options.progress } : {}),
       });
 
       try {
@@ -109,12 +118,18 @@ export function enqueueMapRun(
           sessionStore.applyMapOps(sessionId, ops);
         }
         // The LLM failed and the heuristic mapped instead: warn so it doesn't look like the LLM ran
-        sessionStore.broadcast(sessionId, {
-          type: "mapper.status",
-          ...(fallbackReason
-            ? { status: "warning", message: fallbackReason }
-            : { status: "idle" }),
-        });
+        if (fallbackReason) {
+          sessionStore.broadcast(sessionId, {
+            type: "mapper.status",
+            status: "warning",
+            message: fallbackReason,
+          });
+        } else if (!options?.keepBusyAfter) {
+          sessionStore.broadcast(sessionId, {
+            type: "mapper.status",
+            status: "idle",
+          });
+        }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         console.error("[autoMap] error:", msg);
@@ -138,19 +153,31 @@ export async function runAutoMap(sessionId: string): Promise<void> {
   await enqueueMapRun(sessionId, { force: false });
 }
 
-/** Maps freshly added batch-transcribed turns a few at a time so the map fills in progressively. */
+/** Maps freshly added turns a few at a time so the map fills in progressively with SSE progress. */
 export async function mapAddedTurnsInChunks(
   sessionId: string,
   ctrl: AbortController,
   turnIds: string[]
 ): Promise<void> {
   const chunkSize = 4;
-  for (let i = 0; i < turnIds.length; i += chunkSize) {
+  const total = turnIds.length;
+  for (let i = 0; i < total; i += chunkSize) {
     if (!isCurrentJob(sessionId, ctrl)) break;
+    const end = Math.min(i + chunkSize, total);
+    const hasMore = end < total;
     await enqueueMapRun(sessionId, {
       force: true,
-      turnIds: turnIds.slice(i, i + chunkSize),
+      turnIds: turnIds.slice(i, end),
+      statusMessage:
+        total > chunkSize
+          ? `Mapping turns ${i + 1}–${end} of ${total}…`
+          : `Mapping ${total} turn${total === 1 ? "" : "s"}…`,
+      progress: total > chunkSize ? i / total : undefined,
+      keepBusyAfter: hasMore,
     });
+  }
+  if (sessionStore.getLiveStatus(sessionId).mapper) {
+    sessionStore.broadcast(sessionId, { type: "mapper.status", status: "idle" });
   }
 }
 

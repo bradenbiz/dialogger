@@ -9,6 +9,7 @@ import ExternalLink from "lucide-react/icons/external-link";
 import Layers from "lucide-react/icons/layers";
 import Loader2 from "lucide-react/icons/loader-circle";
 import Send from "lucide-react/icons/send";
+import SlidersHorizontal from "lucide-react/icons/sliders-horizontal";
 import Sparkles from "lucide-react/icons/sparkles";
 import UploadCloud from "lucide-react/icons/cloud-upload";
 import Users from "lucide-react/icons/users";
@@ -16,6 +17,7 @@ import Volume2 from "lucide-react/icons/volume-2";
 import type { DialogueSession, Speaker, TranscriptTurn } from "@shared/schemas/models";
 import { formatTime } from "@/lib/format";
 import {
+  useFixingTranscript,
   useMapperBusy,
   usePartialText,
   useSpeechElapsed,
@@ -36,6 +38,14 @@ const { Component: SpeakerMenu, preloadOnIntent: preloadSpeakerMenu } = lazyWith
   import("./SpeakerMenu").then((m) => m.SpeakerMenu)
 );
 
+// The header actions popover only shows once opened; it loads on hover or focus
+const {
+  Component: TranscriptActionsMenu,
+  preloadOnIntent: preloadTranscriptActionsMenu,
+} = lazyWithPreload(() =>
+  import("./TranscriptActionsMenu").then((m) => m.TranscriptActionsMenu)
+);
+
 /** Same size as SessionAudioControls with the trim form closed: scrubber, then the button row. */
 function SessionAudioControlsSkeleton() {
   return (
@@ -50,6 +60,7 @@ function SessionAudioControlsSkeleton() {
 
 const PANEL_CLASS =
   "w-[360px] xl:w-[400px] border-r border-stone-200/90 bg-white flex flex-col shrink-0 relative";
+const TURN_PAGE_SIZE = 100;
 
 /** The transcript panel while its session loads: the real header, with skeleton turns. */
 export function TranscriptPanelSkeleton() {
@@ -87,6 +98,7 @@ interface TranscriptPanelProps {
   playingTurnId: string | null;
   seekRequest: { sec: number; nonce: number } | null;
   activeSpeakerFilter: string | null;
+  llmEnabled: boolean;
   onAudioTimeUpdate: (sec: number, playing: boolean) => void;
   onTranscribeSavedAudio: (startSec: number) => void;
   onTrimAudio: (params: {
@@ -105,6 +117,10 @@ interface TranscriptPanelProps {
   onSubmitManualTurn: (speakerChannel: number, text: string) => Promise<void>;
   onToggleAutoMap: (enabled: boolean) => void;
   onAnalyzeUnmapped: () => void;
+  onFixTranscript: () => void;
+  onReDiarize: () => void;
+  onReTranscribe: () => void;
+  onRemap: () => void;
   onDropAudioFile: (file: File) => void;
 }
 
@@ -114,6 +130,7 @@ export function TranscriptPanel({
   playingTurnId,
   seekRequest,
   activeSpeakerFilter,
+  llmEnabled,
   onAudioTimeUpdate,
   onTranscribeSavedAudio,
   onTrimAudio,
@@ -125,6 +142,10 @@ export function TranscriptPanel({
   onSubmitManualTurn,
   onToggleAutoMap,
   onAnalyzeUnmapped,
+  onFixTranscript,
+  onReDiarize,
+  onReTranscribe,
+  onRemap,
   onDropAudioFile,
 }: TranscriptPanelProps) {
   const [editingSpeakerId, setEditingSpeakerId] = useState<string | null>(null);
@@ -133,11 +154,19 @@ export function TranscriptPanel({
   const [manualText, setManualText] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+  const [visibleLimit, setVisibleLimit] = useState(TURN_PAGE_SIZE);
   const isTranscribing = useTranscribing(session.id);
   const mapperBusy = useMapperBusy(session.id);
+  const fixingTranscript = useFixingTranscript(session.id);
 
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const loadMoreRef = useRef<HTMLDivElement>(null);
   const listEndRef = useRef<HTMLDivElement>(null);
   const turnRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+
+  useEffect(() => {
+    setVisibleLimit(TURN_PAGE_SIZE);
+  }, [session.id, activeSpeakerFilter]);
 
   useEffect(() => {
     if (!playingTurnId || isTranscribing) return;
@@ -149,6 +178,7 @@ export function TranscriptPanel({
     session.speakers.map((s) => [s.id, s])
   );
   const unmappedCount = session.turns.filter((t) => !t.mapped).length;
+  const actionsBusy = isTranscribing || fixingTranscript || mapperBusy;
 
   // Scroll highlighted turn into view when user explicitly clicks a map node
   useEffect(() => {
@@ -182,6 +212,37 @@ export function TranscriptPanel({
   const visibleTurns = activeSpeakerFilter
     ? session.turns.filter((t) => t.speakerId === activeSpeakerFilter)
     : session.turns;
+
+  // Ensure a highlighted or currently playing turn is within the rendered window
+  useEffect(() => {
+    const targetId = playingTurnId || Array.from(highlightedTurnIds)[0];
+    if (!targetId) return;
+    const idx = visibleTurns.findIndex((t) => t.id === targetId);
+    if (idx >= visibleLimit) {
+      setVisibleLimit(idx + 40);
+    }
+  }, [playingTurnId, highlightedTurnIds, visibleTurns, visibleLimit]);
+
+  const renderedTurns = visibleTurns.slice(0, visibleLimit);
+  const hiddenTurnCount = Math.max(0, visibleTurns.length - renderedTurns.length);
+
+  // Lazy-load the next page of turns as the user nears the bottom of the feed
+  useEffect(() => {
+    if (hiddenTurnCount === 0) return;
+    const root = scrollContainerRef.current;
+    const sentinel = loadMoreRef.current;
+    if (!root || !sentinel) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisibleLimit((n) => Math.min(visibleTurns.length, n + TURN_PAGE_SIZE));
+        }
+      },
+      { root, rootMargin: "300px 0px" }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [hiddenTurnCount, visibleTurns.length]);
 
   // Map turnId -> linked IBIS node count
   const nodeCountByTurn = new Map<string, number>();
@@ -227,19 +288,60 @@ export function TranscriptPanel({
           </span>
         </div>
 
-        <Tooltip content="Automatically map new diarized turns onto the Conklin Dialogue Map">
-          <label
-            className="inline-flex items-center gap-1.5 text-[11px] font-medium text-stone-600 cursor-pointer select-none"
+        <div className="relative shrink-0">
+          <Menu
+            offsetTop={32}
+            align="right"
+            className="w-72 bg-white border border-stone-200 rounded-xl shadow-lg"
+            trigger={(menuTrigger) => (
+              <Tooltip content="Re-diarize, re-transcribe, fix, or re-map the transcript">
+                <button
+                  type="button"
+                  {...menuTrigger}
+                  {...preloadTranscriptActionsMenu}
+                  className="cursor-pointer inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-stone-200 bg-white text-[11px] font-medium text-stone-700 hover:bg-stone-100 hover:text-stone-900 transition"
+                >
+                  {actionsBusy ? (
+                    <Loader2 className="w-3 h-3 animate-spin text-blue-600" />
+                  ) : (
+                    <SlidersHorizontal className="w-3 h-3 text-stone-500" />
+                  )}
+                  Actions
+                  <ChevronDown className="w-3 h-3 text-stone-400" />
+                </button>
+              </Tooltip>
+            )}
           >
-            <input
-              type="checkbox"
-              checked={session.autoMap}
-              onChange={(e) => onToggleAutoMap(e.target.checked)}
-              className="rounded border-stone-300 text-blue-600 focus:ring-blue-500"
-            />
-            Auto-map
-          </label>
-        </Tooltip>
+            {(close) => (
+              <Suspense fallback={null}>
+                <TranscriptActionsMenu
+                  session={session}
+                  llmEnabled={llmEnabled}
+                  isTranscribing={isTranscribing}
+                  fixingTranscript={fixingTranscript}
+                  mapperBusy={mapperBusy}
+                  onToggleAutoMap={onToggleAutoMap}
+                  onReDiarize={() => {
+                    close();
+                    onReDiarize();
+                  }}
+                  onReTranscribe={() => {
+                    close();
+                    onReTranscribe();
+                  }}
+                  onFixTranscript={() => {
+                    close();
+                    onFixTranscript();
+                  }}
+                  onRemap={() => {
+                    close();
+                    onRemap();
+                  }}
+                />
+              </Suspense>
+            )}
+          </Menu>
+        </div>
       </div>
 
       {/* Attached Audio Player (Synced with Diarized Transcript & Map!) */}
@@ -280,7 +382,7 @@ export function TranscriptPanel({
 
       {/* Speakers Strip (Nemotron 3 Diarization — up to 8 speakers, inline rename!) */}
       <div className="px-4 py-2.5 border-b border-stone-100 bg-stone-50/60">
-        <div className="flex items-center justify-between mb-1.5">
+        <div className="flex items-center justify-between gap-2 mb-1.5">
           <span className="inline-flex items-center gap-1 text-[11px] font-medium text-stone-500">
             <Users className="w-3 h-3" />
             Speakers ({session.speakers.length}/8)
@@ -295,7 +397,7 @@ export function TranscriptPanel({
             Speakers appear automatically as Nemotron 3 Diarization detects voices.
           </p>
         ) : (
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
             {session.speakers.map((spk) => {
               const isEditing = editingSpeakerId === spk.id;
               const isFiltered = activeSpeakerFilter === spk.id;
@@ -392,6 +494,9 @@ export function TranscriptPanel({
         )}
       </div>
 
+      {/* Inline Fix Transcript Progress Banner */}
+      <FixTranscriptBanner sessionId={session.id} />
+
       {/* Unmapped Turns Banner */}
       {unmappedCount > 0 && (
         <div className="px-4 py-2 bg-amber-50 border-b border-amber-200/80 flex items-center justify-between gap-2">
@@ -411,11 +516,15 @@ export function TranscriptPanel({
       )}
 
       {/* Transcript Turns Feed */}
-      <div className="flex-1 overflow-y-auto px-3 py-3 space-y-2">
+      <div
+        ref={scrollContainerRef}
+        className="flex-1 overflow-y-auto px-3 py-3 space-y-2"
+      >
         {visibleTurns.length === 0 ? (
           <TranscriptPlaceholder sessionId={session.id} />
         ) : (
-          visibleTurns.map((turn) => {
+          <>
+          {renderedTurns.map((turn) => {
             const spk = speakerMap.get(turn.speakerId);
             const isHighlighted = highlightedTurnIds.has(turn.id);
             const isPlayingNow = playingTurnId === turn.id;
@@ -526,7 +635,16 @@ export function TranscriptPanel({
                 </div>
               </div>
             );
-          })
+          })}
+          {hiddenTurnCount > 0 && (
+            <div
+              ref={loadMoreRef}
+              className="py-2 text-center text-[11px] text-stone-400"
+            >
+              Loading more turns… ({hiddenTurnCount.toLocaleString()} remaining)
+            </div>
+          )}
+          </>
         )}
 
         <LiveTranscriptTail sessionId={session.id} />
@@ -577,6 +695,50 @@ export function TranscriptPanel({
   );
 }
 
+function FixTranscriptBanner({ sessionId }: { sessionId: string }) {
+  const status = useSpeechStatus(sessionId);
+  if (!status.fixingTranscript) return null;
+  const pct =
+    status.mapperProgress !== undefined
+      ? Math.min(100, Math.max(0, Math.round(status.mapperProgress * 100)))
+      : undefined;
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="px-4 py-2.5 bg-blue-50/80 border-b border-blue-200/80 space-y-1.5"
+    >
+      <div className="flex items-center justify-between gap-2 text-xs text-blue-900">
+        <span className="inline-flex items-center gap-1.5 font-medium truncate">
+          <Loader2 className="w-3.5 h-3.5 text-blue-600 animate-spin shrink-0" />
+          <span className="truncate">{status.mapperMessage || "Fixing transcript…"}</span>
+        </span>
+        {pct !== undefined && (
+          <span className="font-mono-code text-[11px] text-blue-700 tabular-nums shrink-0">
+            {pct}%
+          </span>
+        )}
+      </div>
+      <div
+        className="h-1.5 w-full rounded-full bg-blue-100 overflow-hidden"
+        role="progressbar"
+        aria-valuenow={pct}
+        aria-valuemin={0}
+        aria-valuemax={100}
+      >
+        {pct !== undefined ? (
+          <div
+            className="h-full bg-blue-600 rounded-full transition-all duration-300"
+            style={{ width: `${pct}%` }}
+          />
+        ) : (
+          <div className="h-full w-2/5 bg-blue-600 rounded-full animate-progress-indeterminate" />
+        )}
+      </div>
+    </div>
+  );
+}
+
 function TranscriptPlaceholder({ sessionId }: { sessionId: string }) {
   const partial = usePartialText(sessionId);
   const transcribing = useTranscribing(sessionId);
@@ -586,8 +748,9 @@ function TranscriptPlaceholder({ sessionId }: { sessionId: string }) {
       <AudioLines className="w-8 h-8 mb-3 text-stone-300" />
       <p className="text-sm font-medium text-stone-600 mb-1">Ready to listen &amp; diarize</p>
       <p className="text-xs leading-relaxed">
-        Start <strong>Live Mic</strong>, drop an audio file here, run the <strong>Live Demo</strong>,
-        or push turns from an external agent via <strong>Agent API</strong>.
+        Start <strong>Live Mic</strong>, drop an audio file here, run the{" "}
+        <strong>Live Demo</strong>, or use <strong>Actions → Re-transcribe</strong>{" "}
+        on saved audio.
       </p>
     </div>
   );

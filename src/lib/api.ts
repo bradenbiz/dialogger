@@ -4,8 +4,13 @@ import type {
   DeletedResponse,
   DemoStartRequest,
   DemoStartResponse,
+  DiarizeSavedAudioRequest,
   ErrorResponse,
+  FixTranscriptResponse,
+  ImportTranscriptRequest,
+  ImportTranscriptResponse,
   JobStartedResponse,
+  LocalModelsResponse,
   LoginResponse,
   MapperConfigUpdate,
   SessionInput,
@@ -113,6 +118,17 @@ export const api = {
     );
   },
 
+  importTranscript(
+    sessionId: string,
+    body: ImportTranscriptRequest
+  ): Promise<ImportTranscriptResponse> {
+    return req(sessionUrl(sessionId, "/transcript"), json("POST", body));
+  },
+
+  fixTranscript(sessionId: string): Promise<FixTranscriptResponse> {
+    return req(sessionUrl(sessionId, "/transcript/fix"), { method: "POST" });
+  },
+
   updateTurnSpeaker(
     sessionId: string,
     turnId: string,
@@ -163,6 +179,13 @@ export const api = {
     return req(sessionUrl(sessionId, "/audio/transcribe"), json("POST", options));
   },
 
+  diarizeSavedAudio(
+    sessionId: string,
+    options?: DiarizeSavedAudioRequest
+  ): Promise<JobStartedResponse> {
+    return req(sessionUrl(sessionId, "/audio/diarize"), json("POST", options));
+  },
+
   trimSessionAudio(sessionId: string, params: TrimAudioRequest): Promise<SessionResponse> {
     return req(sessionUrl(sessionId, "/audio/trim"), json("POST", params));
   },
@@ -171,8 +194,8 @@ export const api = {
     return req(sessionUrl(sessionId, "/map/ops"), json("POST", batch));
   },
 
-  analyzeMap(sessionId: string, remapAll = false): Promise<SessionResponse> {
-    return req(sessionUrl(sessionId, "/map/analyze"), json("POST", { remapAll }));
+  analyzeMap(sessionId: string, remapAll = false, chunked = false): Promise<SessionResponse> {
+    return req(sessionUrl(sessionId, "/map/analyze"), json("POST", { remapAll, chunked }));
   },
 
   resetMap(sessionId: string): Promise<SessionResponse> {
@@ -201,6 +224,10 @@ export const api = {
 
   updateMapperConfig(patch: MapperConfigUpdate): Promise<MapperConfigInfo> {
     return req("/api/mapper/config", json("PATCH", patch));
+  },
+
+  listLocalMapperModels(baseUrl: string): Promise<LocalModelsResponse> {
+    return req(`/api/mapper/models?baseUrl=${encodeURIComponent(baseUrl)}`);
   },
 
   listVoices(): Promise<VoiceListResponse> {

@@ -10,12 +10,15 @@ export interface SpeechStatus {
   speechStageStartedAt?: number;
   mapperBusy: boolean;
   mapperMessage?: string;
+  mapperProgress?: number;
+  fixingTranscript: boolean;
 }
 
 const EMPTY: SpeechStatus = {
   isTranscribing: false,
   isDemoRunning: false,
   mapperBusy: false,
+  fixingTranscript: false,
 };
 
 type StatusPatch =
@@ -143,6 +146,14 @@ export function useMapperBusy(sessionId: string | undefined): boolean {
   );
 }
 
+export function useFixingTranscript(sessionId: string | undefined): boolean {
+  return useSessionSnapshot(
+    sessionId,
+    statusListeners,
+    () => getSpeechStatus(sessionId).fixingTranscript
+  );
+}
+
 export function usePartialText(sessionId: string | undefined): string {
   return useSessionSnapshot(sessionId, partialListeners, () =>
     sessionId ? (partialBySession.get(sessionId) ?? "") : ""
@@ -177,7 +188,14 @@ export function useHasLiveActivity(sessionId: string | undefined): boolean {
     if (!sessionId) return false;
     if (listening) return true;
     const status = getSpeechStatus(sessionId);
-    if (status.isTranscribing || status.isDemoRunning || status.mapperBusy) return true;
+    if (
+      status.isTranscribing ||
+      status.isDemoRunning ||
+      status.mapperBusy ||
+      status.fixingTranscript
+    ) {
+      return true;
+    }
     return Boolean(partialBySession.get(sessionId));
   };
   return useSyncExternalStore(subscribe, get, get);

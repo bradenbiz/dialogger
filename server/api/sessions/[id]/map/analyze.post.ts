@@ -1,7 +1,12 @@
 import { defineHandler, defineRouteMeta } from "nitro";
 import { MapAnalyzeRequestSchema, type SessionResponse } from "../../../../../shared/schemas/contracts";
 import { fail, getSessionParam, parseBody } from "../../../../lib/http";
-import { enqueueMapRun } from "../../../../lib/jobs";
+import {
+  enqueueMapRun,
+  finishTranscribeJob,
+  mapAddedTurnsInChunks,
+  startTranscribeJob,
+} from "../../../../lib/jobs";
 import { sessionStore } from "../../../../lib/store";
 
 defineRouteMeta({
@@ -72,6 +77,17 @@ export default defineHandler(async (event) => {
   if (body instanceof Response) return body;
   if (body.remapAll) {
     sessionStore.resetMap(session.id);
+  }
+  if (body.chunked) {
+    const current = sessionStore.getSession(session.id) ?? session;
+    const unmappedIds = current.turns.filter((t) => !t.mapped).map((t) => t.id);
+    if (unmappedIds.length > 0) {
+      const ctrl = startTranscribeJob(session.id);
+      void mapAddedTurnsInChunks(session.id, ctrl, unmappedIds)
+        .catch((err) => console.error("[analyze] chunked map failed:", err))
+        .finally(() => finishTranscribeJob(session.id, ctrl));
+    }
+    return { session: current } satisfies SessionResponse;
   }
   await enqueueMapRun(session.id, { force: true });
   return { session: sessionStore.getSession(session.id) ?? session } satisfies SessionResponse;

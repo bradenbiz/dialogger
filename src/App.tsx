@@ -14,6 +14,7 @@ import {
   forgetSession,
   invalidateSessions,
   isUnauthorized,
+  useMapperConfig,
   useSession,
   useSessions,
 } from "@/lib/queries";
@@ -60,6 +61,19 @@ export function App() {
   const sessions = sessionsQuery.data;
   const sessionQuery = useSession(activeSessionId);
   const session = sessionQuery.data;
+  const mapperConfigQuery = useMapperConfig();
+  const mapperConfig = mapperConfigQuery.data;
+  const llmEnabled = Boolean(
+    mapperConfig &&
+      mapperConfig.mode === "llm" &&
+      mapperConfig.provider !== "heuristic" &&
+      (mapperConfig.provider === "claude-cli" ||
+        mapperConfig.provider === "codex-cli" ||
+        mapperConfig.hasApiKey ||
+        /^https?:\/\/(?:localhost|127\.0\.0\.1|\[?::1\]?|host\.docker\.internal)(?:[:/]|$)/i.test(
+          mapperConfig.baseUrl.trim()
+        ))
+  );
   // Still showing the previous session while the newly selected one loads (keepPreviousData).
   // Compared by id, not isLoading: the live stream's snapshot can fill the cache first.
   const isSwitching = session !== undefined && session.id !== activeSessionId;
@@ -85,6 +99,7 @@ export function App() {
 
   const micRef = useRef<LiveMicController | null>(null);
   const uploadInputRef = useRef<HTMLInputElement>(null);
+  const transcriptInputRef = useRef<HTMLInputElement>(null);
   const pendingClientJobsRef = useRef<Set<string>>(new Set());
 
   const pushInbox = useCallback(
@@ -230,10 +245,13 @@ export function App() {
           break;
 
         case "mapper.status":
-          patchSpeechStatus(sessionId, {
+          patchSpeechStatus(sessionId, (prev) => ({
             mapperBusy: evt.status === "analyzing",
             mapperMessage: evt.status === "analyzing" ? evt.message : undefined,
-          });
+            mapperProgress: evt.status === "analyzing" ? evt.progress : undefined,
+            fixingTranscript:
+              evt.status === "analyzing" ? Boolean(prev?.fixingTranscript) : false,
+          }));
           if (evt.status === "error" && evt.message) {
             pushInbox({ severity: "error", source: "Mapper", message: evt.message });
           } else if (evt.status === "warning" && evt.message) {
@@ -493,6 +511,156 @@ export function App() {
     }
   };
 
+  const handleUploadTranscript = async (file: File) => {
+    if (!session) return;
+    if (file.size > 5 * 1024 * 1024) {
+      reportError("Transcript", "Transcript file must be 5 MB or smaller.");
+      return;
+    }
+
+    let text: string;
+    try {
+      text = await file.text();
+    } catch (err) {
+      reportError("Transcript", err);
+      return;
+    }
+    if (!text.trim()) {
+      reportError("Transcript", "The selected transcript file is empty.");
+      return;
+    }
+
+    const baseTitle = file.name.replace(/\.[^.]+$/, "").trim() || "Imported Transcript";
+    let targetSession = session;
+
+    try {
+      if (session.turns.length > 0 || session.nodes.length > 0 || session.audio) {
+        const { session: created } = await api.createSession({
+          title: baseTitle,
+          autoMap: session.autoMap,
+        });
+        targetSession = created;
+        showSession(created);
+        setSelectedNodeId(null);
+        setHighlightedNodeIds(new Set());
+        setActiveSpeakerFilter(null);
+        setLens("all");
+        await invalidateSessions();
+      } else if (
+        session.title === "New Dialogue Map" ||
+        session.title === "Untitled Dialogue Map"
+      ) {
+        const { session: renamed } = await api.updateSession(session.id, {
+          title: baseTitle,
+        });
+        targetSession = renamed;
+        cacheSession(renamed);
+      }
+
+      // Import turns first with autoMap=false so the full transcript renders before mapping begins
+      const res = await api.importTranscript(targetSession.id, {
+        text,
+        filename: file.name,
+        autoMap: false,
+      });
+      cacheSession(res.session);
+      await invalidateSessions();
+      pushInbox({
+        severity: "info",
+        source: "Transcript",
+        message: `Imported ${res.added.length} turn${res.added.length === 1 ? "" : "s"} from ${file.name}.`,
+      });
+
+      if (targetSession.autoMap && res.added.length > 0) {
+        // Let the browser paint the transcript panel before kicking off progressive mapping
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+        );
+        await api.analyzeMap(targetSession.id, false, true);
+      }
+    } catch (err) {
+      reportError("Transcript", err);
+    }
+  };
+
+  const handleReDiarize = async () => {
+    if (!session) return;
+    const targetId = session.id;
+    pendingClientJobsRef.current.add(targetId);
+    patchSpeechStatus(targetId, {
+      isTranscribing: true,
+      speechProgress: undefined,
+      speechStageStartedAt: Date.now(),
+    });
+    setSelectedNodeId(null);
+    setHighlightedNodeIds(new Set());
+    try {
+      await api.diarizeSavedAudio(targetId, {
+        diarizationModel: session.speechConfig.diarizationModel,
+      });
+    } catch (err) {
+      failClientJob(targetId, "Speech", err);
+    } finally {
+      pendingClientJobsRef.current.delete(targetId);
+    }
+  };
+
+  const handleRemap = async () => {
+    if (!session) return;
+    try {
+      const reset = await api.resetMap(session.id);
+      cacheSession(reset.session);
+      await invalidateSessions();
+      await api.analyzeMap(session.id, false, true);
+    } catch (err) {
+      reportError("Mapper", err);
+    }
+  };
+
+  const handleFixTranscript = async () => {
+    if (!session || getSpeechStatus(session.id).fixingTranscript) return;
+    const targetId = session.id;
+    patchSpeechStatus(targetId, {
+      fixingTranscript: true,
+      mapperBusy: true,
+      mapperMessage: `Fixing transcript (${session.turns.length} turns)…`,
+      mapperProgress: undefined,
+    });
+    try {
+      const res = await api.fixTranscript(targetId);
+      cacheSession(res.session);
+      await invalidateSessions();
+      if (!res.inProgress) {
+        patchSpeechStatus(targetId, {
+          fixingTranscript: false,
+          mapperBusy: false,
+          mapperMessage: undefined,
+          mapperProgress: undefined,
+        });
+        pushInbox({
+          severity: "info",
+          source: "Transcript",
+          message:
+            res.mergedCount > 0 || res.reassignedCount > 0
+              ? `Fixed transcript: merged ${res.mergedCount} split turn${res.mergedCount === 1 ? "" : "s"}${
+                  res.reassignedCount > 0
+                    ? `, fixed ${res.reassignedCount} speaker attribution${res.reassignedCount === 1 ? "" : "s"}`
+                    : ""
+                }.`
+              : "Transcript already looked clean — no merges or reassignments needed.",
+        });
+      }
+    } catch (err) {
+      patchSpeechStatus(targetId, {
+        fixingTranscript: false,
+        mapperBusy: false,
+        mapperMessage: undefined,
+        mapperProgress: undefined,
+      });
+      reportError("Transcript", err);
+    }
+  };
+
   const handleImportYouTube = async (params: {
     url: string;
     startSec?: number;
@@ -699,7 +867,7 @@ export function App() {
         inert={isSwitching}
         aria-busy={isSwitching}
       >
-        {/* Hidden input for empty-state upload CTA */}
+        {/* Hidden inputs for empty-state upload CTAs */}
         <input
           ref={uploadInputRef}
           type="file"
@@ -708,6 +876,17 @@ export function App() {
           onChange={(e) => {
             const f = e.target.files?.[0];
             if (f) void handleUploadAudio(f);
+            e.target.value = "";
+          }}
+        />
+        <input
+          ref={transcriptInputRef}
+          type="file"
+          accept=".txt,.vtt,.srt,.md,.json,text/plain,text/vtt,text/markdown,application/json"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) void handleUploadTranscript(f);
             e.target.value = "";
           }}
         />
@@ -764,6 +943,7 @@ export function App() {
                 playingTurnId={playingTurnId}
                 seekRequest={seekRequest}
                 activeSpeakerFilter={activeSpeakerFilter}
+                llmEnabled={llmEnabled}
                 onAudioTimeUpdate={handleAudioTimeUpdate}
                 onTranscribeSavedAudio={(sec) => void handleTranscribeSavedAudio(sec)}
                 onTrimAudio={async (params) => {
@@ -804,9 +984,13 @@ export function App() {
                 }
                 onAnalyzeUnmapped={() =>
                   void api
-                    .analyzeMap(session.id, false)
+                    .analyzeMap(session.id, false, true)
                     .catch((err) => reportError("Mapper", err))
                 }
+                onFixTranscript={() => void handleFixTranscript()}
+                onReDiarize={() => void handleReDiarize()}
+                onReTranscribe={() => void handleTranscribeSavedAudio(0)}
+                onRemap={() => void handleRemap()}
                 onDropAudioFile={(f) => void handleUploadAudio(f)}
               />
             ) : (
@@ -858,6 +1042,7 @@ export function App() {
                 }
                 onStartDemo={() => void handleToggleDemo()}
                 onTriggerUpload={() => uploadInputRef.current?.click()}
+                onTriggerTranscriptUpload={() => transcriptInputRef.current?.click()}
                 onOpenYouTube={() => openPanel("youtube")}
               />
             ) : (

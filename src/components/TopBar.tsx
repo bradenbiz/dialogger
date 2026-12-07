@@ -220,7 +220,7 @@ export function TopBar({
             align="right"
             className="w-52 bg-white border border-stone-200 rounded-xl shadow-lg py-1.5 text-xs"
             trigger={(menuTrigger) => (
-              <Tooltip content="Export Dialogue Map" label>
+              <Tooltip content="Export" label>
                 <button
                   type="button"
                   {...menuTrigger}
@@ -245,6 +245,14 @@ export function TopBar({
               }}
             >
               Conklin IBIS Outline (.md)
+            </MenuItem>
+            <MenuItem
+              disabled={!session || session.turns.length === 0}
+              onSelect={() => {
+                if (session) void loadExport().then((m) => m.exportTranscriptAsText(session));
+              }}
+            >
+              Transcript (.txt)
             </MenuItem>
             <MenuItem
               onSelect={() => {
@@ -354,20 +362,28 @@ function LiveStatusPill({
   const status = useSpeechStatus(sessionId);
   const isListening = useListening();
   const elapsed = useSpeechElapsed(status);
-  const { isTranscribing, isDemoRunning, mapperBusy, mapperMessage, speechMessage, speechProgress } =
-    status;
+  const {
+    isTranscribing,
+    isDemoRunning,
+    mapperBusy,
+    mapperMessage,
+    mapperProgress,
+    speechMessage,
+    speechProgress,
+  } = status;
   if (!isListening && !isTranscribing && !isDemoRunning && !mapperBusy) return null;
 
-  const showingMapper = Boolean(mapperBusy && mapperMessage);
+  const showingMapper = mapperBusy;
   const statusLabel = showingMapper
-    ? mapperMessage!
+    ? mapperMessage || "Mapping…"
     : speechMessage ||
       (isListening ? "Listening…" : isDemoRunning ? "Live demo…" : "Transcribing…");
+  const activeProgress = showingMapper ? mapperProgress : speechProgress;
   const determinatePct =
-    !showingMapper && speechProgress !== undefined
-      ? Math.min(100, Math.max(0, Math.round(speechProgress * 100)))
+    activeProgress !== undefined
+      ? Math.min(100, Math.max(0, Math.round(activeProgress * 100)))
       : null;
-  const showProgressBar = determinatePct !== null || isTranscribing;
+  const showProgressBar = determinatePct !== null || isTranscribing || mapperBusy;
 
   return (
     <div className="flex flex-col gap-1 px-2.5 py-1 rounded-xl bg-stone-100 border border-stone-200 text-xs text-stone-700">
@@ -389,8 +405,8 @@ function LiveStatusPill({
             {formatTime(elapsed)}
           </span>
         )}
-        {isTranscribing && (
-          <Tooltip content="Stop processing audio and keep everything mapped so far">
+        {(isTranscribing || mapperBusy) && (
+          <Tooltip content="Stop processing and keep everything mapped so far">
             <button
               type="button"
               onClick={onStop}

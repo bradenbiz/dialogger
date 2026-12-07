@@ -188,6 +188,24 @@ export function exportMapAsMarkdown(session: DialogueSession): void {
   );
 }
 
+export function formatTranscriptAsText(session: DialogueSession): string {
+  const speakerMap = new Map(session.speakers.map((s) => [s.id, s]));
+  const lines = session.turns.map((t) => {
+    const speaker = speakerMap.get(t.speakerId)?.name || t.speakerId;
+    return `[${formatTime(t.startSec)}] ${speaker}: ${t.text}`;
+  });
+  return lines.length > 0 ? `${lines.join("\n")}\n` : "";
+}
+
+export function exportTranscriptAsText(session: DialogueSession): void {
+  downloadBlob(
+    new Blob([formatTranscriptAsText(session)], {
+      type: "text/plain;charset=utf-8",
+    }),
+    `${slug(session.title)}-transcript.txt`
+  );
+}
+
 export function exportSessionAsJson(session: DialogueSession): void {
   downloadBlob(
     new Blob([JSON.stringify(session, null, 2)], { type: "application/json" }),
