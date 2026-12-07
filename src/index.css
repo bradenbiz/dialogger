@@ -62,6 +62,12 @@
   }
 }
 
+/* Skip layout and paint for transcript rows that are off screen. */
+.cv-auto {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
+}
+
 .animate-progress-indeterminate {
   animation: progress-indeterminate 1.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
   transform-origin: left center;

@@ -15,6 +15,13 @@ import Users from "lucide-react/icons/users";
 import Volume2 from "lucide-react/icons/volume-2";
 import type { DialogueSession, Speaker, TranscriptTurn } from "@shared/schemas/models";
 import { formatTime } from "@/lib/format";
+import {
+  useMapperBusy,
+  usePartialText,
+  useSpeechElapsed,
+  useSpeechStatus,
+  useTranscribing,
+} from "@/lib/live-ui";
 import { Skeleton } from "@/components/Skeleton";
 import { lazyWithPreload } from "@/lib/lazy";
 import { preloadNodeEditor } from "@/components/panels";
@@ -76,16 +83,10 @@ export function TranscriptPanelSkeleton() {
 
 interface TranscriptPanelProps {
   session: DialogueSession;
-  partialText: string;
   highlightedTurnIds: Set<string>;
   playingTurnId: string | null;
   seekRequest: { sec: number; nonce: number } | null;
   activeSpeakerFilter: string | null;
-  mapperBusy: boolean;
-  isTranscribing: boolean;
-  speechMessage?: string;
-  speechProgress?: number;
-  speechElapsedSec?: number;
   onAudioTimeUpdate: (sec: number, playing: boolean) => void;
   onTranscribeSavedAudio: (startSec: number) => void;
   onTrimAudio: (params: {
@@ -109,16 +110,10 @@ interface TranscriptPanelProps {
 
 export function TranscriptPanel({
   session,
-  partialText,
   highlightedTurnIds,
   playingTurnId,
   seekRequest,
   activeSpeakerFilter,
-  mapperBusy,
-  isTranscribing,
-  speechMessage,
-  speechProgress,
-  speechElapsedSec,
   onAudioTimeUpdate,
   onTranscribeSavedAudio,
   onTrimAudio,
@@ -138,6 +133,8 @@ export function TranscriptPanel({
   const [manualText, setManualText] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+  const isTranscribing = useTranscribing(session.id);
+  const mapperBusy = useMapperBusy(session.id);
 
   const listEndRef = useRef<HTMLDivElement>(null);
   const turnRefs = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -415,18 +412,8 @@ export function TranscriptPanel({
 
       {/* Transcript Turns Feed */}
       <div className="flex-1 overflow-y-auto px-3 py-3 space-y-2">
-        {visibleTurns.length === 0 && !partialText && !isTranscribing ? (
-          <div className="h-full flex flex-col items-center justify-center text-center px-6 py-10 text-stone-400">
-            <AudioLines className="w-8 h-8 mb-3 text-stone-300" />
-            <p className="text-sm font-medium text-stone-600 mb-1">
-              Ready to listen &amp; diarize
-            </p>
-            <p className="text-xs leading-relaxed">
-              Start <strong>Live Mic</strong>, drop an audio file here, run the{" "}
-              <strong>Live Demo</strong>, or push turns from an external agent via{" "}
-              <strong>Agent API</strong>.
-            </p>
-          </div>
+        {visibleTurns.length === 0 ? (
+          <TranscriptPlaceholder sessionId={session.id} />
         ) : (
           visibleTurns.map((turn) => {
             const spk = speakerMap.get(turn.speakerId);
@@ -443,9 +430,9 @@ export function TranscriptPanel({
                 }}
                 {...(linkedNodes > 0 ? preloadNodeEditor : {})}
                 onClick={() => onSelectTurn(turn)}
-                className={`group rounded-xl p-2.5 border cursor-pointer transition ${
+                className={`cv-auto group rounded-xl p-2.5 border cursor-pointer transition ${
                   isPlayingNow
-                    ? "bg-amber-50/90 border-amber-400 shadow-xs ring-2 ring-amber-400/20"
+                    ? "bg-amber-50/90 border-amber-400 ring-2 ring-inset ring-amber-400/20"
                     : isHighlighted
                       ? "bg-blue-50/90 border-blue-400 shadow-xs"
                       : "bg-white border-stone-200/80 hover:border-stone-300 hover:bg-stone-50/50"
@@ -542,51 +529,7 @@ export function TranscriptPanel({
           })
         )}
 
-        {/* Active Transcription / Diarization Progress Card */}
-        {isTranscribing && !partialText && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="rounded-xl p-3 border border-blue-200/90 bg-blue-50/60 space-y-2"
-          >
-            <div className="flex items-start justify-between gap-2">
-              <div className="flex items-start gap-2 min-w-0">
-                <Loader2 className="w-3.5 h-3.5 text-blue-600 animate-spin shrink-0 mt-0.5" />
-                <span className="text-xs font-medium text-blue-950 leading-snug">
-                  {speechMessage || "Processing audio…"}
-                </span>
-              </div>
-              <span className="text-[11px] font-mono-code text-blue-700 tabular-nums shrink-0">
-                {speechProgress !== undefined
-                  ? `${Math.round(speechProgress * 100)}%`
-                  : formatTime(speechElapsedSec ?? 0)}
-              </span>
-            </div>
-            <div className="h-1.5 w-full rounded-full bg-blue-100 overflow-hidden">
-              {speechProgress !== undefined ? (
-                <div
-                  className="h-full rounded-full bg-blue-600 transition-[width] duration-300"
-                  style={{ width: `${Math.round(speechProgress * 100)}%` }}
-                />
-              ) : (
-                <div className="h-full w-2/5 rounded-full bg-blue-600 animate-progress-indeterminate" />
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* Live Partial Streaming Caption */}
-        {partialText && (
-          <div className="rounded-xl p-2.5 border border-dashed border-blue-300 bg-blue-50/50">
-            <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-blue-600 mb-1">
-              <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse" />
-              Live speech (diarizing &amp; finalizing next turn…)
-            </div>
-            <p className="text-[13px] text-blue-950 leading-relaxed max-h-32 overflow-y-auto">
-              {partialText}
-            </p>
-          </div>
-        )}
+        <LiveTranscriptTail sessionId={session.id} />
 
         <div ref={listEndRef} />
       </div>
@@ -631,5 +574,73 @@ export function TranscriptPanel({
         </div>
       </form>
     </aside>
+  );
+}
+
+function TranscriptPlaceholder({ sessionId }: { sessionId: string }) {
+  const partial = usePartialText(sessionId);
+  const transcribing = useTranscribing(sessionId);
+  if (partial || transcribing) return null;
+  return (
+    <div className="h-full flex flex-col items-center justify-center text-center px-6 py-10 text-stone-400">
+      <AudioLines className="w-8 h-8 mb-3 text-stone-300" />
+      <p className="text-sm font-medium text-stone-600 mb-1">Ready to listen &amp; diarize</p>
+      <p className="text-xs leading-relaxed">
+        Start <strong>Live Mic</strong>, drop an audio file here, run the <strong>Live Demo</strong>,
+        or push turns from an external agent via <strong>Agent API</strong>.
+      </p>
+    </div>
+  );
+}
+
+/** Partial caption and the transcription progress card. Updates without rendering every turn. */
+function LiveTranscriptTail({ sessionId }: { sessionId: string }) {
+  const partialText = usePartialText(sessionId);
+  const status = useSpeechStatus(sessionId);
+  const elapsed = useSpeechElapsed(status);
+  if (partialText) {
+    return (
+      <div className="rounded-xl p-2.5 border border-dashed border-blue-300 bg-blue-50/50">
+        <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-blue-600 mb-1">
+          <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse" />
+          Live speech (diarizing &amp; finalizing next turn…)
+        </div>
+        <p className="text-[13px] text-blue-950 leading-relaxed max-h-32 overflow-y-auto">
+          {partialText}
+        </p>
+      </div>
+    );
+  }
+  if (!status.isTranscribing) return null;
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="rounded-xl p-3 border border-blue-200/90 bg-blue-50/60 space-y-2"
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex items-start gap-2 min-w-0">
+          <Loader2 className="w-3.5 h-3.5 text-blue-600 animate-spin shrink-0 mt-0.5" />
+          <span className="text-xs font-medium text-blue-950 leading-snug">
+            {status.speechMessage || "Processing audio…"}
+          </span>
+        </div>
+        <span className="text-[11px] font-mono-code text-blue-700 tabular-nums shrink-0">
+          {status.speechProgress !== undefined
+            ? `${Math.round(status.speechProgress * 100)}%`
+            : formatTime(elapsed)}
+        </span>
+      </div>
+      <div className="h-1.5 w-full rounded-full bg-blue-100 overflow-hidden">
+        {status.speechProgress !== undefined ? (
+          <div
+            className="h-full rounded-full bg-blue-600 transition-[width] duration-300"
+            style={{ width: `${Math.round(status.speechProgress * 100)}%` }}
+          />
+        ) : (
+          <div className="h-full w-2/5 rounded-full bg-blue-600 animate-progress-indeterminate" />
+        )}
+      </div>
+    </div>
   );
 }

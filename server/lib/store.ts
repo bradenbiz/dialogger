@@ -23,6 +23,10 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
+function audioRevision(): string {
+  return `${nowIso()}-${crypto.randomBytes(3).toString("hex")}`;
+}
+
 function shortId(prefix: string): string {
   return `${prefix}_${crypto.randomBytes(4).toString("hex")}`;
 }
@@ -64,6 +68,8 @@ export class SessionStore {
   private readonly dataDir: string;
   private readonly audioDir: string;
   private readonly storeFile: string;
+  /** A snapshot write is already queued for this turn. */
+  private persistQueued = false;
 
   constructor(dataDir?: string) {
     this.dataDir = dataDir ? path.resolve(dataDir) : DEFAULT_DATA_DIR;
@@ -100,12 +106,22 @@ export class SessionStore {
     }
   }
 
+  /** Queues one write for everything changed in the current task. */
   private persist(): void {
+    if (this.persistQueued) return;
+    this.persistQueued = true;
+    queueMicrotask(() => this.flush());
+  }
+
+  /** Writes a queued save now. Call before reading the file back or removing the data dir. */
+  flush(): void {
+    if (!this.persistQueued) return;
+    this.persistQueued = false;
     try {
       fs.mkdirSync(this.dataDir, { recursive: true });
-      const all = Array.from(this.sessions.values());
       const tmp = `${this.storeFile}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(all, null, 2), "utf8");
+      // Compact JSON: this file is a database, and pretty-printing it dominated save time.
+      fs.writeFileSync(tmp, JSON.stringify(Array.from(this.sessions.values())));
       fs.renameSync(tmp, this.storeFile);
     } catch (err) {
       console.warn("[store] Failed to persist sessions:", err);
@@ -289,10 +305,21 @@ export class SessionStore {
   ): DialogueSession | undefined {
     const session = this.sessions.get(id);
     if (!session) return undefined;
-    session.audio = audio;
+    session.audio = { ...audio, revision: audioRevision() };
     session.updatedAt = nowIso();
     this.persist();
-    this.broadcast(id, { type: "session.audio", audio });
+    this.broadcast(id, { type: "session.audio", audio: session.audio });
+    return session;
+  }
+
+  /** Duration learned after the file was saved. The bytes are unchanged, so the revision stays. */
+  updateAudioDuration(id: string, durationSec: number): DialogueSession | undefined {
+    const session = this.sessions.get(id);
+    if (!session?.audio) return undefined;
+    session.audio = { ...session.audio, durationSec };
+    session.updatedAt = nowIso();
+    this.persist();
+    this.broadcast(id, { type: "session.audio", audio: session.audio });
     return session;
   }
 
@@ -458,6 +485,7 @@ export class SessionStore {
       clipStartSec: Number(
         ((session.audio.clipStartSec || 0) + params.startSec).toFixed(2)
       ),
+      revision: audioRevision(),
     };
 
     if (params.clearTranscriptAndMap) {
@@ -599,6 +627,7 @@ export class SessionStore {
       title: session.title,
       rootFocus: session.rootFocus,
       autoMap: session.autoMap,
+      updatedAt: session.updatedAt,
     });
     return session;
   }
@@ -793,12 +822,14 @@ export class SessionStore {
         }
       }
 
+      session.updatedAt = nowIso();
       if (affectedNodeIds.length > 0) {
         this.broadcast(session.id, {
           type: "map.updated",
           nodes: session.nodes,
           crossLinks: session.crossLinks,
           affectedNodeIds,
+          updatedAt: session.updatedAt,
         });
       }
     }
@@ -807,7 +838,7 @@ export class SessionStore {
       turn.text = patch.text.trim();
     }
 
-    session.updatedAt = nowIso();
+    if (!hasSpeakerChange) session.updatedAt = nowIso();
     this.persist();
     this.broadcast(session.id, { type: "transcript.turn_updated", turn });
     return { turn, speaker };
@@ -1178,6 +1209,7 @@ export class SessionStore {
             title: session.title,
             rootFocus: session.rootFocus,
             autoMap: session.autoMap,
+            updatedAt: now,
           });
           break;
         }
@@ -1261,6 +1293,7 @@ export class SessionStore {
       crossLinks: session.crossLinks,
       affectedNodeIds: Array.from(affected),
       activity,
+      updatedAt: session.updatedAt,
     });
 
     if (contextChanged) {
@@ -1290,6 +1323,7 @@ export class SessionStore {
       nodes: [],
       crossLinks: [],
       affectedNodeIds: [],
+      updatedAt: session.updatedAt,
     });
     return session;
   }

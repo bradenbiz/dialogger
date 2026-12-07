@@ -12,6 +12,8 @@ class Pcm16DownsamplerProcessor extends AudioWorkletProcessor {
     this.prevSample = 0;
     this.buffer = [];
     this.targetChunkSamples = 2560; // 160ms at 16kHz (matches NeMo-Speech.cpp streaming chunk)
+    this.lastLevelAt = 0;
+    this.peakRms = 0;
   }
 
   process(inputs) {
@@ -25,7 +27,8 @@ class Pcm16DownsamplerProcessor extends AudioWorkletProcessor {
     for (let i = 0; i < channel.length; i++) {
       sumSq += channel[i] * channel[i];
     }
-    const rms = Math.sqrt(sumSq / channel.length);
+    // Keep the loudest quantum since the last post, so short syllables still move the meter.
+    this.peakRms = Math.max(this.peakRms, Math.sqrt(sumSq / channel.length));
 
     // Phase-continuous linear downsampling to exact 16kHz across render blocks
     let pos = this.phase;
@@ -45,10 +48,13 @@ class Pcm16DownsamplerProcessor extends AudioWorkletProcessor {
 
     while (this.buffer.length >= this.targetChunkSamples) {
       const pcm16 = new Int16Array(this.buffer.splice(0, this.targetChunkSamples));
-      this.port.postMessage({ pcm16: pcm16.buffer, rms }, [pcm16.buffer]);
+      this.port.postMessage({ pcm16: pcm16.buffer }, [pcm16.buffer]);
     }
-    if (rms > 0.002) {
-      this.port.postMessage({ rms });
+    // ~10 Hz is enough for the meter and keeps the main thread off the audio clock.
+    if (currentTime - this.lastLevelAt >= 0.1) {
+      this.lastLevelAt = currentTime;
+      this.port.postMessage({ rms: this.peakRms });
+      this.peakRms = 0;
     }
     return true;
   }

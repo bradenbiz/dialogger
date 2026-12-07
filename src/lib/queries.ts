@@ -1,3 +1,4 @@
+import { useMemo, useSyncExternalStore } from "react";
 import useSWR, { mutate, type SWRConfiguration } from "swr";
 import type { DialogueSession } from "@shared/schemas/models";
 import type { SessionSSEEvent } from "@shared/schemas/events";
@@ -26,8 +27,79 @@ export const swrConfig: SWRConfiguration = {
   },
 };
 
+/**
+ * Live title/counts/recency for the switcher. Kept off the SWR list key so a map tick
+ * cannot cancel an in-flight refresh (for example a session delete).
+ */
+type ListOverlay = Pick<
+  SessionSummary,
+  "title" | "nodeCount" | "turnCount" | "speakerCount" | "updatedAt"
+>;
+const listOverlays = new Map<string, ListOverlay>();
+let overlayVersion = 0;
+const overlayListeners = new Set<() => void>();
+
+function summaryOf(session: DialogueSession): ListOverlay {
+  return {
+    title: session.title,
+    nodeCount: session.nodes.length,
+    turnCount: session.turns.length,
+    speakerCount: session.speakers.length,
+    updatedAt: session.updatedAt,
+  };
+}
+
+function publishListOverlay(sessionId: string, overlay: ListOverlay) {
+  const prev = listOverlays.get(sessionId);
+  if (
+    prev &&
+    prev.updatedAt === overlay.updatedAt &&
+    prev.title === overlay.title &&
+    prev.nodeCount === overlay.nodeCount &&
+    prev.turnCount === overlay.turnCount &&
+    prev.speakerCount === overlay.speakerCount
+  ) {
+    return;
+  }
+  listOverlays.set(sessionId, overlay);
+  overlayVersion += 1;
+  for (const listener of overlayListeners) listener();
+}
+
+function subscribeOverlays(listener: () => void) {
+  overlayListeners.add(listener);
+  return () => overlayListeners.delete(listener);
+}
+
+/** The fetched list, with newer live summaries laid on top and ordered by `updatedAt`. */
+export function mergeSessionList(list: SessionSummary[] | undefined): SessionSummary[] | undefined {
+  if (!list || listOverlays.size === 0) return list;
+  let changed = false;
+  const merged = list.map((row) => {
+    const overlay = listOverlays.get(row.id);
+    if (!overlay || overlay.updatedAt < row.updatedAt) return row;
+    if (
+      overlay.updatedAt === row.updatedAt &&
+      overlay.title === row.title &&
+      overlay.nodeCount === row.nodeCount &&
+      overlay.turnCount === row.turnCount &&
+      overlay.speakerCount === row.speakerCount
+    ) {
+      return row;
+    }
+    changed = true;
+    return { ...row, ...overlay };
+  });
+  if (!changed) return list;
+  return merged.slice().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
 export function useSessions() {
-  return useSWR<SessionSummary[]>(keys.sessions, async () => (await api.listSessions()).sessions);
+  const swr = useSWR<SessionSummary[]>(keys.sessions, async () => (await api.listSessions()).sessions);
+  const version = useSyncExternalStore(subscribeOverlays, () => overlayVersion, () => overlayVersion);
+  const data = useMemo(() => mergeSessionList(swr.data), [swr.data, version]);
+  // Only the fields App reads. The loading flags would re-render the map on every list refresh.
+  return { data, error: swr.error };
 }
 
 /**
@@ -71,6 +143,13 @@ export function cacheSession(session: DialogueSession): void {
  */
 export function forgetSession(id: string): void {
   void mutate(keys.session(id), undefined, { revalidate: false });
+}
+
+/** Drops a deleted session's live switcher summary. */
+export function forgetListOverlay(id: string): void {
+  if (!listOverlays.delete(id)) return;
+  overlayVersion += 1;
+  for (const listener of overlayListeners) listener();
 }
 
 /** Refetches the session list; resolves to the fresh list. */
@@ -138,15 +217,25 @@ export function reduceSessionEvent(
       const activity = evt.activity
         ? [...prev.activity.slice(-79), evt.activity]
         : prev.activity;
-      // Mark turns referenced by nodes as mapped locally too
+      // Mark turns referenced by nodes as mapped. Leave already-mapped turns as the same objects
+      // so a map tick doesn't copy the whole transcript.
       const referencedTurns = new Set<string>();
       for (const n of evt.nodes) {
         for (const tid of n.turnIds) referencedTurns.add(tid);
       }
-      const turns = prev.turns.map((t) =>
-        referencedTurns.has(t.id) ? { ...t, mapped: true } : t
-      );
-      return { ...prev, nodes: evt.nodes, crossLinks: evt.crossLinks, activity, turns };
+      let marked = false;
+      const turns = prev.turns.map((t) => {
+        if (!referencedTurns.has(t.id) || t.mapped) return t;
+        marked = true;
+        return { ...t, mapped: true };
+      });
+      return {
+        ...prev,
+        nodes: evt.nodes,
+        crossLinks: evt.crossLinks,
+        activity,
+        turns: marked ? turns : prev.turns,
+      };
     }
 
     // Transient status events don't change the session itself
@@ -157,17 +246,44 @@ export function reduceSessionEvent(
   }
 }
 
-/** Writes a live SSE event into the cached session (and the session list when titles/counts change). */
+/**
+ * Writes a live SSE event into the cached session. Speech and mapper status don't change the
+ * session, so they never touch the cache (a deep compare of a long transcript on every partial
+ * was the live-mic hitch). Title and counts patch the session list in place instead of refetching it.
+ */
 export function applySessionEvent(sessionId: string, evt: SessionSSEEvent): void {
+  if (
+    evt.type === "transcript.partial" ||
+    evt.type === "speech.status" ||
+    evt.type === "mapper.status"
+  ) {
+    return;
+  }
   const key = keys.session(sessionId);
   if (evt.type === "session.snapshot") {
     void mutate(key, evt.session, { revalidate: false });
-  } else {
-    void mutate<DialogueSession>(key, (prev) => (prev ? reduceSessionEvent(prev, evt) : prev), {
-      revalidate: false,
-    });
+    publishListOverlay(sessionId, summaryOf(evt.session));
+    return;
   }
-  if (evt.type === "session.updated" || evt.type === "map.updated") {
-    void invalidateSessions();
-  }
+  void mutate<DialogueSession>(
+    key,
+    (prev) => {
+      if (!prev) return prev;
+      const next = reduceSessionEvent(prev, evt);
+      if (
+        (evt.type === "session.updated" || evt.type === "map.updated") &&
+        evt.updatedAt
+      ) {
+        publishListOverlay(sessionId, {
+          title: next.title,
+          nodeCount: next.nodes.length,
+          turnCount: next.turns.length,
+          speakerCount: next.speakers.length,
+          updatedAt: evt.updatedAt,
+        });
+      }
+      return next;
+    },
+    { revalidate: false }
+  );
 }
