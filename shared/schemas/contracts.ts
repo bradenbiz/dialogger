@@ -153,6 +153,7 @@ export const SessionSummarySchema = named(
     id: z.string(),
     title: z.string(),
     rootFocus: z.string().optional(),
+    meetingStartedAt: z.string().optional(),
     createdAt: z.string(),
     updatedAt: z.string(),
     nodeCount: z.number().int(),
@@ -173,6 +174,16 @@ export const SessionInputSchema = named(
   z.object({
     title: z.string().max(160).optional(),
     rootFocus: z.string().max(300).optional(),
+    meetingStartedAt: z.iso
+      .datetime({ offset: true })
+      .nullable()
+      .optional()
+      .describe("When the meeting began (ISO 8601 with offset). `null` clears it."),
+    attendees: z
+      .array(z.string().trim().min(1).max(80))
+      .max(200)
+      .optional()
+      .describe("Replaces the attendee list: everyone present, including people who never spoke."),
     autoMap: z.boolean().optional(),
     speechConfig: z
       .object({

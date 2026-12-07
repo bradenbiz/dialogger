@@ -8,7 +8,7 @@ defineRouteMeta({
     "tags": [
       "Sessions"
     ],
-    "summary": "Update session title, focus, auto-map, or speech models",
+    "summary": "Update session title, focus, meeting date and attendees, auto-map, or speech models",
     "requestBody": {
       "required": true,
       "content": {

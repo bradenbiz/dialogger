@@ -21,6 +21,8 @@ export const SessionSSEEventSchema = named(
       type: z.literal("session.updated"),
       title: z.string(),
       rootFocus: z.string().optional(),
+      meetingStartedAt: z.string().optional(),
+      attendees: z.array(z.string()).optional(),
       autoMap: z.boolean(),
       updatedAt: z.string().optional(),
     }),

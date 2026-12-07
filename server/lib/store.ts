@@ -31,6 +31,32 @@ function shortId(prefix: string): string {
   return `${prefix}_${crypto.randomBytes(4).toString("hex")}`;
 }
 
+/** Trimmed, non-empty names with case-insensitive duplicates removed (first spelling wins). */
+function normalizeAttendees(names: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of names) {
+    const name = raw.trim();
+    const key = name.toLowerCase();
+    if (!name || seen.has(key)) continue;
+    seen.add(key);
+    out.push(name);
+  }
+  return out;
+}
+
+function sessionUpdatedEvent(session: DialogueSession, updatedAt: string): SessionSSEEvent {
+  return {
+    type: "session.updated",
+    title: session.title,
+    rootFocus: session.rootFocus,
+    meetingStartedAt: session.meetingStartedAt,
+    attendees: session.attendees,
+    autoMap: session.autoMap,
+    updatedAt,
+  };
+}
+
 function isGenericSpeakerName(name: string): boolean {
   return /^Speaker\s+\d+$/i.test(name.trim());
 }
@@ -185,6 +211,7 @@ export class SessionStore {
     id: string;
     title: string;
     rootFocus?: string;
+    meetingStartedAt?: string;
     createdAt: string;
     updatedAt: string;
     nodeCount: number;
@@ -197,6 +224,7 @@ export class SessionStore {
         id: s.id,
         title: s.title,
         rootFocus: s.rootFocus,
+        meetingStartedAt: s.meetingStartedAt,
         createdAt: s.createdAt,
         updatedAt: s.updatedAt,
         nodeCount: s.nodes.length,
@@ -212,6 +240,8 @@ export class SessionStore {
   createSession(input?: {
     title?: string;
     rootFocus?: string;
+    meetingStartedAt?: string | null;
+    attendees?: string[];
     autoMap?: boolean;
     speechConfig?: Partial<DialogueSession["speechConfig"]>;
   }): DialogueSession {
@@ -220,6 +250,8 @@ export class SessionStore {
       id: shortId("dlg"),
       title: input?.title?.trim() || "Untitled Dialogue Map",
       rootFocus: input?.rootFocus?.trim() || undefined,
+      meetingStartedAt: input?.meetingStartedAt || undefined,
+      attendees: input?.attendees?.length ? normalizeAttendees(input.attendees) : undefined,
       createdAt: now,
       updatedAt: now,
       speakers: [],
@@ -608,6 +640,8 @@ export class SessionStore {
     patch: {
       title?: string;
       rootFocus?: string;
+      meetingStartedAt?: string | null;
+      attendees?: string[];
       autoMap?: boolean;
       speechConfig?: Partial<DialogueSession["speechConfig"]>;
     }
@@ -616,19 +650,20 @@ export class SessionStore {
     if (!session) return undefined;
     if (patch.title !== undefined) session.title = patch.title.trim() || session.title;
     if (patch.rootFocus !== undefined) session.rootFocus = patch.rootFocus;
+    if (patch.meetingStartedAt !== undefined) {
+      session.meetingStartedAt = patch.meetingStartedAt || undefined;
+    }
+    if (patch.attendees !== undefined) {
+      const attendees = normalizeAttendees(patch.attendees);
+      session.attendees = attendees.length > 0 ? attendees : undefined;
+    }
     if (patch.autoMap !== undefined) session.autoMap = patch.autoMap;
     if (patch.speechConfig) {
       session.speechConfig = { ...session.speechConfig, ...patch.speechConfig };
     }
     session.updatedAt = nowIso();
     this.persist();
-    this.broadcast(id, {
-      type: "session.updated",
-      title: session.title,
-      rootFocus: session.rootFocus,
-      autoMap: session.autoMap,
-      updatedAt: session.updatedAt,
-    });
+    this.broadcast(id, sessionUpdatedEvent(session, session.updatedAt));
     return session;
   }
 
@@ -1346,13 +1381,7 @@ export class SessionStore {
         case "set_title": {
           session.title = op.title.trim();
           if (op.rootFocus !== undefined) session.rootFocus = op.rootFocus;
-          this.broadcast(sessionId, {
-            type: "session.updated",
-            title: session.title,
-            rootFocus: session.rootFocus,
-            autoMap: session.autoMap,
-            updatedAt: now,
-          });
+          this.broadcast(sessionId, sessionUpdatedEvent(session, now));
           break;
         }
 

@@ -65,6 +65,10 @@ export function startLiveAudioSession(
     clientWs.close(1008, "Session not found");
     return null;
   }
+  // A live recording starts the meeting clock when nothing has been said yet
+  if (!session.meetingStartedAt && session.turns.length === 0) {
+    sessionStore.updateSessionMeta(sessionId, { meetingStartedAt: new Date().toISOString() });
+  }
 
   let upstream: WebSocket | null = null;
   const queuedFrames: Buffer[] = [];

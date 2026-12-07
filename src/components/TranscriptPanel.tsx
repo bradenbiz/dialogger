@@ -15,7 +15,7 @@ import UploadCloud from "lucide-react/icons/cloud-upload";
 import Users from "lucide-react/icons/users";
 import Volume2 from "lucide-react/icons/volume-2";
 import type { DialogueSession, Speaker, TranscriptTurn } from "@shared/schemas/models";
-import { formatTime } from "@/lib/format";
+import { formatTime, turnSpokenAt } from "@/lib/format";
 import {
   useFixingTranscript,
   useMapperBusy,
@@ -612,7 +612,10 @@ export function TranscriptPanel({
                       </Tooltip>
                     )}
                   </div>
-                  <span className="text-[10px] font-mono-code text-stone-400 shrink-0">
+                  <span
+                    className="text-[10px] font-mono-code text-stone-400 shrink-0"
+                    title={turnSpokenAt(session.meetingStartedAt, turn.startSec)?.toLocaleString()}
+                  >
                     {formatTime(turn.startSec)}
                   </span>
                 </div>
