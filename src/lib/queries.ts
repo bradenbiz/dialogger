@@ -145,6 +145,13 @@ export function forgetSession(id: string): void {
   void mutate(keys.session(id), undefined, { revalidate: false });
 }
 
+/** Drops a deleted session's live switcher summary. */
+export function forgetListOverlay(id: string): void {
+  if (!listOverlays.delete(id)) return;
+  overlayVersion += 1;
+  for (const listener of overlayListeners) listener();
+}
+
 /** Refetches the session list; resolves to the fresh list. */
 export function invalidateSessions(): Promise<SessionSummary[] | undefined> {
   return mutate<SessionSummary[]>(keys.sessions);

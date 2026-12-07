@@ -525,7 +525,7 @@ function MicBars() {
           ref={(el) => {
             refs.current[i] = el;
           }}
-          className="w-0.5 rounded-full bg-white/90"
+          className="w-0.5 rounded-full bg-white/90 transition-[height] duration-75"
           style={{ height: "25%" }}
         />
       ))}

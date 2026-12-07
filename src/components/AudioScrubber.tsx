@@ -60,14 +60,24 @@ export function AudioScrubber({
   const [timeDraft, setTimeDraft] = useState("");
   const [windowAnchor, setWindowAnchor] = useState(0);
 
-  // Sync duration hint when audio is trimmed or reloaded
+  // A new file starts from the top. Reads the hint without depending on it, so a
+  // duration-only update (below) doesn't reset playback.
+  const durationHintRef = useRef(durationHintSec);
+  durationHintRef.current = durationHintSec;
   useEffect(() => {
-    setDuration(Math.max(0, durationHintSec));
+    const hint = durationHintRef.current;
+    setDuration(Math.max(0, hint));
     setCurrentTime(0);
     setWindowAnchor(0);
     setPlaying(false);
-    setZoom(durationHintSec > 600 ? 240 : "full");
-  }, [src, durationHintSec]);
+    setZoom(hint > 600 ? 240 : "full");
+  }, [src]);
+
+  // Transcription can learn the duration after the file loads: take it without
+  // touching the playhead or play state.
+  useEffect(() => {
+    setDuration((prev) => Math.max(prev, durationHintSec));
+  }, [durationHintSec]);
 
   // Honor external seek requests (e.g. clicking a transcript turn)
   useEffect(() => {

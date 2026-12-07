@@ -127,6 +127,14 @@ describe("computeConklinStats", () => {
 });
 
 describe("SessionStore & Heuristic Conklin Mapper", () => {
+  it("flush writes a queued save before it is read back", () => {
+    const dir = fs.mkdtempSync(path.join(testDataDir, "store-"));
+    const store = new SessionStore(dir);
+    const session = store.createSession({ title: "Flush test" });
+    store.flush();
+    expect(new SessionStore(dir).getSession(session.id)?.title).toBe("Flush test");
+  });
+
   it("prevents parent cycles and cascades deletes cleanly", () => {
     const store = createIsolatedStore();
     const session = store.createSession({ title: "Cycle test" });

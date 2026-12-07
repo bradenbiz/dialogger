@@ -106,21 +106,26 @@ export class SessionStore {
     }
   }
 
+  /** Queues one write for everything changed in the current task. */
   private persist(): void {
     if (this.persistQueued) return;
     this.persistQueued = true;
-    queueMicrotask(() => {
-      this.persistQueued = false;
-      try {
-        fs.mkdirSync(this.dataDir, { recursive: true });
-        const tmp = `${this.storeFile}.tmp`;
-        // Compact JSON: this file is a database, and pretty-printing it dominated save time.
-        fs.writeFileSync(tmp, JSON.stringify(Array.from(this.sessions.values())));
-        fs.renameSync(tmp, this.storeFile);
-      } catch (err) {
-        console.warn("[store] Failed to persist sessions:", err);
-      }
-    });
+    queueMicrotask(() => this.flush());
+  }
+
+  /** Writes a queued save now. Call before reading the file back or removing the data dir. */
+  flush(): void {
+    if (!this.persistQueued) return;
+    this.persistQueued = false;
+    try {
+      fs.mkdirSync(this.dataDir, { recursive: true });
+      const tmp = `${this.storeFile}.tmp`;
+      // Compact JSON: this file is a database, and pretty-printing it dominated save time.
+      fs.writeFileSync(tmp, JSON.stringify(Array.from(this.sessions.values())));
+      fs.renameSync(tmp, this.storeFile);
+    } catch (err) {
+      console.warn("[store] Failed to persist sessions:", err);
+    }
   }
 
   subscribe(sessionId: string, listener: Listener): () => void {

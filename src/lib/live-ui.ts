@@ -63,6 +63,9 @@ export function getSpeechStatus(sessionId: string | undefined): SpeechStatus {
 export function patchSpeechStatus(sessionId: string, patch: StatusPatch): void {
   const prev = statusBySession.get(sessionId);
   const delta = typeof patch === "function" ? patch(prev) : patch;
+  const base = prev ?? EMPTY;
+  const keys = Object.keys(delta) as (keyof SpeechStatus)[];
+  if (prev && keys.every((k) => Object.is(base[k], delta[k]))) return;
   statusBySession.set(sessionId, { ...EMPTY, ...prev, ...delta });
   emit(statusListeners, sessionId);
 }

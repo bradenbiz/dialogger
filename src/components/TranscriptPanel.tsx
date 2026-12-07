@@ -432,7 +432,7 @@ export function TranscriptPanel({
                 onClick={() => onSelectTurn(turn)}
                 className={`cv-auto group rounded-xl p-2.5 border cursor-pointer transition ${
                   isPlayingNow
-                    ? "bg-amber-50/90 border-amber-400 shadow-xs ring-2 ring-amber-400/20"
+                    ? "bg-amber-50/90 border-amber-400 ring-2 ring-inset ring-amber-400/20"
                     : isHighlighted
                       ? "bg-blue-50/90 border-blue-400 shadow-xs"
                       : "bg-white border-stone-200/80 hover:border-stone-300 hover:bg-stone-50/50"

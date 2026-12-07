@@ -10,6 +10,7 @@ import { api } from "@/lib/api";
 import {
   applySessionEvent,
   cacheSession,
+  forgetListOverlay,
   forgetSession,
   invalidateSessions,
   isUnauthorized,
@@ -399,6 +400,7 @@ export function App() {
       await api.deleteSession(id);
       pendingClientJobsRef.current.delete(id);
       clearLiveSession(id);
+      forgetListOverlay(id);
       const remaining = await invalidateSessions();
       if (session?.id === id) {
         if (remaining?.[0]) {

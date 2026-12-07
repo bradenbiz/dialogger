@@ -501,7 +501,7 @@ export function DialogueMapCanvas({
                 ...transformRef.current,
                 scale: Math.max(0.25, transformRef.current.scale / 1.15),
               };
-              paintTransform(false);
+              paintTransform(true);
             }}
             className="cursor-pointer p-1.5 rounded-lg text-stone-600 hover:bg-stone-100"
           >
@@ -517,7 +517,7 @@ export function DialogueMapCanvas({
                 ...transformRef.current,
                 scale: Math.min(2, transformRef.current.scale * 1.15),
               };
-              paintTransform(false);
+              paintTransform(true);
             }}
             className="cursor-pointer p-1.5 rounded-lg text-stone-600 hover:bg-stone-100"
           >
