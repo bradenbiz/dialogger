@@ -157,6 +157,32 @@ export function useListening(): boolean {
   return useSyncExternalStore(subscribe, getListening, getListening);
 }
 
+/** True while an empty session has live mic, transcription, demo, mapper, or partial caption activity. */
+export function useHasLiveActivity(sessionId: string | undefined): boolean {
+  const subscribe = useCallback(
+    (fn: () => void) => {
+      if (!sessionId) return () => {};
+      listenListeners.add(fn);
+      const unsubStatus = subscribeMap(statusListeners, sessionId, fn);
+      const unsubPartial = subscribeMap(partialListeners, sessionId, fn);
+      return () => {
+        listenListeners.delete(fn);
+        unsubStatus();
+        unsubPartial();
+      };
+    },
+    [sessionId]
+  );
+  const get = () => {
+    if (!sessionId) return false;
+    if (listening) return true;
+    const status = getSpeechStatus(sessionId);
+    if (status.isTranscribing || status.isDemoRunning || status.mapperBusy) return true;
+    return Boolean(partialBySession.get(sessionId));
+  };
+  return useSyncExternalStore(subscribe, get, get);
+}
+
 /** Seconds spent in the current indeterminate speech stage. Ticks only this component. */
 export function useSpeechElapsed(status: SpeechStatus): number {
   const [elapsed, setElapsed] = useState(0);

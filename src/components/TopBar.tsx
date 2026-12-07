@@ -4,16 +4,11 @@ import { Tooltip } from "@/components/ui/Tooltip";
 import Bot from "lucide-react/icons/bot";
 import ChevronDown from "lucide-react/icons/chevron-down";
 import Download from "lucide-react/icons/download";
-import FileAudio from "lucide-react/icons/file-headphone";
 import Inbox from "lucide-react/icons/inbox";
 import Loader2 from "lucide-react/icons/loader-circle";
 import Mic from "lucide-react/icons/mic";
 import MicOff from "lucide-react/icons/mic-off";
-import Play from "lucide-react/icons/play";
 import Settings from "lucide-react/icons/settings";
-import Square from "lucide-react/icons/square";
-import Upload from "lucide-react/icons/upload";
-import { YoutubeIcon as Youtube } from "@/components/YoutubeIcon";
 import type { DialogueSession } from "@shared/schemas/models";
 import type { SessionSummary } from "@/lib/api";
 import type { InboxItem, InboxSummary } from "@/lib/inbox";
@@ -23,11 +18,9 @@ import { formatTime } from "@/lib/format";
 import { lazyWithPreload } from "@/lib/lazy";
 import {
   subscribeMicLevel,
-  useDemoRunning,
   useListening,
   useSpeechElapsed,
   useSpeechStatus,
-  useTranscribing,
 } from "@/lib/live-ui";
 
 // The session switcher only shows once opened; it loads on hover or focus
@@ -53,10 +46,8 @@ interface TopBarProps {
   onDeleteSession: (id: string) => void;
   onRenameSession: (title: string) => void;
   onToggleMic: () => void;
-  onUploadAudio: (file: File) => void;
-  onOpenYouTubeModal: () => void;
   onStopTranscribing: () => void;
-  onToggleDemo: () => void;
+  onStopDemo: () => void;
   onOpenAgentModal: () => void;
   onOpenSettings: () => void;
   inboxItems: InboxItem[];
@@ -75,10 +66,8 @@ export function TopBar({
   onDeleteSession,
   onRenameSession,
   onToggleMic,
-  onUploadAudio,
-  onOpenYouTubeModal,
   onStopTranscribing,
-  onToggleDemo,
+  onStopDemo,
   onOpenAgentModal,
   onOpenSettings,
   inboxItems,
@@ -90,10 +79,7 @@ export function TopBar({
 }: TopBarProps) {
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const isListening = useListening();
-  const isTranscribing = useTranscribing(session?.id);
-  const isDemoRunning = useDemoRunning(session?.id);
 
   const commitTitle = () => {
     setEditingTitle(false);
@@ -178,7 +164,11 @@ export function TopBar({
           </Menu>
         </div>
 
-        <LiveStatusPill sessionId={session?.id} onStop={onStopTranscribing} />
+        <LiveStatusPill
+          sessionId={session?.id}
+          onStop={onStopTranscribing}
+          onStopDemo={onStopDemo}
+        />
       </div>
 
       {/* Right: Primary Controls */}
@@ -210,87 +200,16 @@ export function TopBar({
           </button>
         </Tooltip>
 
-        {/* Audio File Upload */}
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="audio/*,video/*,.wav,.mp3,.m4a,.ogg,.flac,.webm,.mp4"
-          className="hidden"
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            if (f) onUploadAudio(f);
-            e.target.value = "";
-          }}
-        />
-        <Tooltip content="Transcribe & diarize a local audio file with Parakeet TDT v3 + Nemotron 3 Diarization">
-          <button
-            type="button"
-            disabled={!session || isTranscribing}
-            onClick={() => fileInputRef.current?.click()}
-            className="cursor-pointer disabled:cursor-not-allowed inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white border border-stone-200 text-stone-700 hover:bg-stone-50 hover:border-stone-300 transition disabled:opacity-50"
-          >
-            {isTranscribing ? (
-              <FileAudio className="w-3.5 h-3.5 text-blue-600 animate-pulse" />
-            ) : (
-              <Upload className="w-3.5 h-3.5 text-stone-500" />
-            )}
-            <span className="sr-only sm:not-sr-only">
-              {isTranscribing ? "Diarizing…" : "Audio File"}
-            </span>
-          </button>
-        </Tooltip>
-
-        {/* YouTube URL Import */}
-        <Tooltip content="Paste a YouTube link to download audio, diarize locally, and map live">
-          <button
-            type="button"
-            disabled={!session || isTranscribing}
-            onClick={onOpenYouTubeModal}
-            {...preloadOnIntent("youtube")}
-            className="cursor-pointer disabled:cursor-not-allowed inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white border border-stone-200 text-stone-700 hover:bg-rose-50 hover:border-rose-200 hover:text-rose-800 transition disabled:opacity-50"
-          >
-            <Youtube className="w-3.5 h-3.5 text-rose-600" />
-            <span className="sr-only sm:not-sr-only">YouTube</span>
-          </button>
-        </Tooltip>
-
-        {/* Live Demo Toggle */}
-        <Tooltip content="Replay a live multi-speaker wicked problem conversation to see Conklin Dialogue Mapping in action">
-          <button
-            type="button"
-            onClick={onToggleDemo}
-            disabled={!session}
-            className={`cursor-pointer disabled:cursor-not-allowed inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition disabled:opacity-50 ${
-              isDemoRunning
-                ? "bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100"
-                : "bg-white border-stone-200 text-stone-700 hover:bg-stone-50"
-            }`}
-          >
-            {isDemoRunning ? (
-              <>
-                <Square className="w-3 h-3 fill-current" />
-                <span className="sr-only sm:not-sr-only">Stop Demo</span>
-              </>
-            ) : (
-              <>
-                <Play className="w-3 h-3 fill-current text-amber-600" />
-                <span className="sr-only sm:not-sr-only">Live Demo</span>
-              </>
-            )}
-          </button>
-        </Tooltip>
-
         {/* Agent API Button */}
-        <Tooltip content="Connect an AI agent or model to drive this live Dialogue Map">
+        <Tooltip content="Agent API — Connect an AI agent or model to drive this live Dialogue Map" label>
           <button
             type="button"
             onClick={onOpenAgentModal}
             disabled={!session}
             {...preloadOnIntent("agent")}
-            className="cursor-pointer disabled:cursor-not-allowed inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-blue-50 border border-blue-200 text-blue-800 hover:bg-blue-100 transition disabled:opacity-50"
+            className="cursor-pointer disabled:cursor-not-allowed p-1.5 rounded-lg bg-blue-50 border border-blue-200 text-blue-800 hover:bg-blue-100 transition disabled:opacity-50"
           >
-            <Bot className="w-3.5 h-3.5" />
-            <span className="sr-only md:not-sr-only">Agent API</span>
+            <Bot className="w-4 h-4" />
           </button>
         </Tooltip>
 
@@ -301,15 +220,14 @@ export function TopBar({
             align="right"
             className="w-52 bg-white border border-stone-200 rounded-xl shadow-lg py-1.5 text-xs"
             trigger={(menuTrigger) => (
-              <Tooltip content="Export Dialogue Map">
+              <Tooltip content="Export Dialogue Map" label>
                 <button
                   type="button"
                   {...menuTrigger}
                   disabled={!session}
-                  className="cursor-pointer disabled:cursor-not-allowed inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white border border-stone-200 text-stone-700 hover:bg-stone-50 transition disabled:opacity-50"
+                  className="cursor-pointer disabled:cursor-not-allowed p-1.5 rounded-lg bg-white border border-stone-200 text-stone-600 hover:bg-stone-50 hover:text-stone-900 transition disabled:opacity-50"
                 >
-                  <Download className="w-3.5 h-3.5 text-stone-500" />
-                  <span className="sr-only xl:not-sr-only">Export</span>
+                  <Download className="w-4 h-4" />
                 </button>
               </Tooltip>
             )}
@@ -427,9 +345,11 @@ export function TopBar({
 function LiveStatusPill({
   sessionId,
   onStop,
+  onStopDemo,
 }: {
   sessionId?: string;
   onStop: () => void;
+  onStopDemo: () => void;
 }) {
   const status = useSpeechStatus(sessionId);
   const isListening = useListening();
@@ -475,6 +395,17 @@ function LiveStatusPill({
               type="button"
               onClick={onStop}
               className="cursor-pointer ml-0.5 px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700 hover:bg-rose-200 text-[10px] font-semibold shrink-0"
+            >
+              Stop
+            </button>
+          </Tooltip>
+        )}
+        {!isTranscribing && isDemoRunning && (
+          <Tooltip content="Stop live demo playback">
+            <button
+              type="button"
+              onClick={onStopDemo}
+              className="cursor-pointer ml-0.5 px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 hover:bg-amber-200 text-[10px] font-semibold shrink-0"
             >
               Stop
             </button>

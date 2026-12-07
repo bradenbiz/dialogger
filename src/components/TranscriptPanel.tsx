@@ -537,14 +537,14 @@ export function TranscriptPanel({
       {/* Quick Turn Composer (Simulate / Add Live Utterance) */}
       <form
         onSubmit={handleManualSend}
-        className="p-3 border-t border-stone-200/80 bg-stone-50/80 space-y-2"
+        className="p-3 border-t border-stone-200/80 bg-stone-50/80"
       >
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-2">
           <Tooltip content="Select speaker channel" label>
             <select
               value={manualSpeaker}
               onChange={(e) => setManualSpeaker(Number(e.target.value))}
-              className="text-xs font-medium bg-white border border-stone-200 rounded-lg px-2 py-1.5 text-stone-700 outline-none focus:border-blue-400"
+              className="h-9 w-28 shrink-0 text-[13px] font-medium bg-white border border-stone-200 rounded-lg px-2.5 text-stone-700 outline-none focus:border-blue-400"
             >
               {[1, 2, 3, 4, 5, 6, 7, 8].map((ch) => {
                 const found = session.speakers.find((s) => s.channel === ch);
@@ -560,15 +560,15 @@ export function TranscriptPanel({
             value={manualText}
             onChange={(e) => setManualText(e.target.value)}
             placeholder="Type a spoken turn to map live…"
-            className="flex-1 text-xs bg-white border border-stone-200 rounded-lg px-2.5 py-1.5 text-stone-800 placeholder:text-stone-400 outline-none focus:border-blue-400"
+            className="h-9 flex-1 min-w-0 text-[13px] bg-white border border-stone-200 rounded-lg px-3 text-stone-800 placeholder:text-stone-400 outline-none focus:border-blue-400"
           />
           <Tooltip content="Add turn and map" label>
             <button
               type="submit"
               disabled={!manualText.trim() || submitting}
-              className="cursor-pointer disabled:cursor-not-allowed p-1.5 rounded-lg bg-stone-900 text-white hover:bg-stone-800 disabled:opacity-40 transition"
+              className="cursor-pointer disabled:cursor-not-allowed h-9 w-9 shrink-0 inline-flex items-center justify-center rounded-lg bg-stone-900 text-white hover:bg-stone-800 disabled:opacity-40 transition"
             >
-              <Send className="w-3.5 h-3.5" />
+              <Send className="w-4 h-4" />
             </button>
           </Tooltip>
         </div>

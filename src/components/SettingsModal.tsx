@@ -16,7 +16,7 @@ import { MAPPER_MODES, MAPPER_PROVIDERS } from "@shared/mapper-options";
 import { api } from "@/lib/api";
 import { keys, useMapperConfig, useSpeechStatus, useVoices } from "@/lib/queries";
 import { Skeleton } from "@/components/Skeleton";
-import { ErrorBanner, FieldLabel, Select, TextInput } from "@/components/ui/Field";
+import { ErrorBanner, FieldLabel, PasswordInput, Select, TextInput } from "@/components/ui/Field";
 import { FieldError, fieldInputProps } from "@/components/ui/FieldError";
 import { Modal } from "@/components/ui/Modal";
 import { Tooltip } from "@/components/ui/Tooltip";
@@ -484,14 +484,16 @@ export function SettingsModal({
                         <form.Field name="apiKey">
                           {(field) => (
                             <div>
-                              <FieldLabel>
+                              <FieldLabel htmlFor={`${idPrefix}-apiKey`}>
                                 Runtime API Key (memory only, never saved to disk)
                               </FieldLabel>
-                              <TextInput
-                                type="password"
+                              <PasswordInput
+                                id={`${idPrefix}-apiKey`}
                                 value={field.state.value}
                                 onChange={(e) => field.handleChange(e.target.value)}
                                 onBlur={field.handleBlur}
+                                showLabel="Show API key"
+                                hideLabel="Hide API key"
                                 placeholder={
                                   mapperConfig?.hasApiKey
                                     ? "•••••••• (configured via env / runtime)"
