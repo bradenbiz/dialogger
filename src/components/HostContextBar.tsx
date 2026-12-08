@@ -10,11 +10,18 @@ import type {
   Speaker,
 } from "@shared/schemas/models";
 import { Tooltip } from "@/components/ui/Tooltip";
+import { Skeleton } from "@/components/Skeleton";
+import { MeetingFields, type MeetingDetails } from "@/components/MeetingFields";
+import { formatMeetingDate, meetingAttendees } from "@/lib/format";
 
 interface HostContextBarProps {
-  /** Undefined while the session loads: shows the empty bar with "Add Context" disabled. */
+  /** Undefined while the session loads: shows the header with "Add Context" disabled. */
   items?: HostContextItem[];
   speakers?: Speaker[];
+  /** Meeting date and attendees; undefined while the session loads. */
+  meeting?: MeetingDetails;
+  onChangeMeetingStartedAt: (iso: string | null) => void;
+  onChangeAttendees: (attendees: string[]) => void;
   onAddContext: (category: HostContextCategory, summary: string) => void;
   onRemoveContext: (id: string) => void;
   onFocusTurn: (turnId: string) => void;
@@ -31,7 +38,8 @@ const CATEGORY_META: Record<
     text: "#5B21B6",
   },
   participants: {
-    label: "Participants",
+    // Spoken intros and bios; the structured roster is the meeting's Attendees
+    label: "Introductions",
     bg: "#EFF6FF",
     border: "#BFDBFE",
     text: "#1E40AF",
@@ -67,59 +75,46 @@ const CATEGORIES: HostContextCategory[] = [
 export function HostContextBar({
   items,
   speakers,
+  meeting,
+  onChangeMeetingStartedAt,
+  onChangeAttendees,
   onAddContext,
   onRemoveContext,
   onFocusTurn,
 }: HostContextBarProps) {
-  const [collapsed, setCollapsed] = useState(false);
+  // Collapsed, the header's summary line keeps it to one row above the canvas
+  const [collapsed, setCollapsed] = useState(true);
   const [adding, setAdding] = useState(false);
   const [category, setCategory] = useState<HostContextCategory>("framing");
   const [draft, setDraft] = useState("");
 
-  // When empty (or still loading) and not adding, show a subtle 1-line bar to add
-  // session-level context manually
-  if (!items || !speakers || (items.length === 0 && !adding)) {
-    return (
-      <div className="border-b border-stone-200/70 bg-stone-50/70 px-4 py-1.5 flex items-center justify-between text-[11px] text-stone-500">
-        <span className="inline-flex items-center gap-1.5">
-          <BookMarked className="w-3.5 h-3.5 text-violet-600" />
-          <span>
-            <strong>Session Context:</strong> Host intros, format, and framing
-            captured by the mapper appear here (off the IBIS map).
-          </span>
-        </span>
-        <button
-          type="button"
-          onClick={() => setAdding(true)}
-          disabled={!items}
-          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-stone-200 text-stone-700 font-medium hover:bg-stone-100 disabled:opacity-50"
-        >
-          <Plus className="w-3 h-3" /> Add Context
-        </button>
-      </div>
-    );
-  }
-
-  const speakerMap = new Map(speakers.map((s) => [s.id, s]));
+  const loaded = items && speakers && meeting;
+  const speakerMap = new Map((speakers ?? []).map((s) => [s.id, s]));
 
   return (
-    <div className="border-b border-stone-200/80 bg-violet-50/40 px-4 py-2 space-y-2 z-10">
+    <div className="border-b border-stone-200/80 bg-stone-50/70 px-4 py-1.5 space-y-2 z-10">
       <div className="flex items-center justify-between gap-2">
         <button
           type="button"
           onClick={() => setCollapsed((v) => !v)}
-          className="cursor-pointer inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-violet-900 hover:text-violet-700"
+          disabled={!loaded}
+          aria-expanded={!collapsed}
+          className="cursor-pointer disabled:cursor-default flex items-center gap-1.5 min-w-0 text-[11px] text-stone-600 hover:text-stone-900"
         >
           {collapsed ? (
-            <ChevronRight className="w-3.5 h-3.5" />
+            <ChevronRight className="w-3.5 h-3.5 shrink-0" />
           ) : (
-            <ChevronDown className="w-3.5 h-3.5" />
+            <ChevronDown className="w-3.5 h-3.5 shrink-0" />
           )}
-          <BookMarked className="w-3.5 h-3.5 text-violet-600" />
-          <span>Session Host Context</span>
-          <span className="font-mono-code text-[10px] px-1.5 py-0.2 rounded-full bg-violet-100 text-violet-800">
-            {items.length}
+          <BookMarked className="w-3.5 h-3.5 text-violet-600 shrink-0" />
+          <span className="font-semibold uppercase tracking-wider text-violet-900 shrink-0">
+            Session Context
           </span>
+          {loaded ? (
+            <ContextSummary meeting={meeting} noteCount={items.length} />
+          ) : (
+            <Skeleton className="w-48 h-3.5" />
+          )}
         </button>
 
         <button
@@ -128,14 +123,28 @@ export function HostContextBar({
             setCollapsed(false);
             setAdding((v) => !v);
           }}
-          className="cursor-pointer inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-violet-200 text-[11px] font-medium text-violet-800 hover:bg-violet-50"
+          disabled={!loaded}
+          className="cursor-pointer disabled:cursor-not-allowed inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-violet-200 text-[11px] font-medium text-violet-800 hover:bg-violet-50 disabled:opacity-50 shrink-0"
         >
           <Plus className="w-3 h-3" /> Add Context
         </button>
       </div>
 
-      {!collapsed && (
+      {loaded && !collapsed && (
         <>
+          <MeetingFields
+            meeting={meeting}
+            onChangeMeetingStartedAt={onChangeMeetingStartedAt}
+            onChangeAttendees={onChangeAttendees}
+          />
+
+          {items.length === 0 && !adding && (
+            <p className="text-[11px] text-stone-500">
+              Host intros, format, and framing captured by the mapper appear here (off the IBIS
+              map).
+            </p>
+          )}
+
           {items.length > 0 && (
             <div className="grid sm:grid-cols-2 gap-1.5 max-h-36 overflow-y-auto pr-0.5">
               {items.map((item) => {
@@ -222,7 +231,7 @@ export function HostContextBar({
                 autoFocus
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
-                placeholder="Add session framing, format, participant info, or ground rules…"
+                placeholder="Add session framing, format, introductions, or ground rules…"
                 className="flex-1 min-w-[240px] text-xs bg-white border border-stone-200 rounded-lg px-2.5 py-1 outline-none focus:border-violet-400"
               />
               <button
@@ -245,4 +254,17 @@ export function HostContextBar({
       )}
     </div>
   );
+}
+
+/** One read-only line for the collapsed header: date, attendee count, and note count. */
+function ContextSummary({ meeting, noteCount }: { meeting: MeetingDetails; noteCount: number }) {
+  const attendeeCount = meetingAttendees(meeting).length;
+  const parts = [
+    meeting.meetingStartedAt ? formatMeetingDate(meeting.meetingStartedAt) : "No meeting date",
+    attendeeCount > 0
+      ? `${attendeeCount} ${attendeeCount === 1 ? "attendee" : "attendees"}`
+      : "No attendees",
+    `${noteCount} ${noteCount === 1 ? "note" : "notes"}`,
+  ];
+  return <span className="truncate text-stone-500">{parts.join(" · ")}</span>;
 }

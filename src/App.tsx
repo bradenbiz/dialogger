@@ -25,7 +25,6 @@ import {
   type FacilitationLens,
 } from "@/components/ConklinMetrics";
 import { HostContextBar } from "@/components/HostContextBar";
-import { MeetingDetailsBar } from "@/components/MeetingDetailsBar";
 import { TranscriptPanel, TranscriptPanelSkeleton } from "@/components/TranscriptPanel";
 import {
   DialogueMapCanvas,
@@ -1000,8 +999,10 @@ export function App() {
 
           <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
             {isMapStarted && (
-              <MeetingDetailsBar
-                session={session}
+              <HostContextBar
+                items={session?.hostContext}
+                speakers={session?.speakers}
+                meeting={session}
                 onChangeMeetingStartedAt={(meetingStartedAt) => {
                   if (!session) return;
                   void api
@@ -1014,12 +1015,6 @@ export function App() {
                     .updateSession(session.id, { attendees })
                     .catch((err) => reportError("Session", err));
                 }}
-              />
-            )}
-            {isMapStarted && (
-              <HostContextBar
-                items={session?.hostContext}
-                speakers={session?.speakers}
                 onAddContext={(category: HostContextCategory, summary: string) => {
                   if (!session) return;
                   void api.applyMapOps(session.id, {
