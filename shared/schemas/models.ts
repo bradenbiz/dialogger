@@ -187,7 +187,19 @@ export const DialogueSessionSchema = named(
     id: z.string(),
     title: z.string(),
     rootFocus: z.string().optional().describe("Framing problem statement"),
-    createdAt: z.string(),
+    meetingStartedAt: z
+      .string()
+      .optional()
+      .describe(
+        "ISO 8601 date-time when the meeting began. A turn was said at this time plus its `startSec`. Absent when unknown."
+      ),
+    attendees: z
+      .array(z.string())
+      .optional()
+      .describe(
+        "Names of people present at the meeting, including those who never spoke. People who spoke are also in `speakers`."
+      ),
+    createdAt: z.string().describe("When this session record was created in Dialogger"),
     updatedAt: z.string(),
     speakers: z.array(SpeakerSchema),
     turns: z.array(TranscriptTurnSchema),

@@ -184,7 +184,14 @@ export function reduceSessionEvent(
       return evt.session;
 
     case "session.updated":
-      return { ...prev, title: evt.title, rootFocus: evt.rootFocus, autoMap: evt.autoMap };
+      return {
+        ...prev,
+        title: evt.title,
+        rootFocus: evt.rootFocus,
+        meetingStartedAt: evt.meetingStartedAt,
+        attendees: evt.attendees,
+        autoMap: evt.autoMap,
+      };
 
     case "session.audio":
       return { ...prev, audio: evt.audio, updatedAt: new Date().toISOString() };

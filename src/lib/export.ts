@@ -1,7 +1,7 @@
 import { type DialogueSession, type IBISNode } from "@shared/schemas/models";
 import { IBIS_NODE_META } from "@shared/ibis";
 import { computeDialogueMapLayout } from "./layout";
-import { formatTime } from "./format";
+import { formatMeetingDate, formatTime, meetingAttendees } from "./format";
 
 function escapeXml(str: string): string {
   return str
@@ -145,6 +145,9 @@ export function exportMapAsMarkdown(session: DialogueSession): void {
     "",
   ];
 
+  const meetingLines = meetingDetailLines(session);
+  if (meetingLines.length > 0) lines.push(...meetingLines, "");
+
   if (session.hostContext && session.hostContext.length > 0) {
     lines.push("## Session Context (Host / Framing)", "");
     for (const hc of session.hostContext) {
@@ -186,6 +189,19 @@ export function exportMapAsMarkdown(session: DialogueSession): void {
     new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" }),
     `${slug(session.title)}.md`
   );
+}
+
+/** "When" and "Attendees" lines for the Markdown header; empty when neither is known. */
+function meetingDetailLines(session: DialogueSession): string[] {
+  const lines: string[] = [];
+  if (session.meetingStartedAt) {
+    lines.push(`- **When:** ${formatMeetingDate(session.meetingStartedAt)}`);
+  }
+  const attendees = meetingAttendees(session);
+  if (attendees.length > 0) {
+    lines.push(`- **Attendees:** ${attendees.join(", ")}`);
+  }
+  return lines;
 }
 
 export function formatTranscriptAsText(session: DialogueSession): string {

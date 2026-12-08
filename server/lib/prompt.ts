@@ -157,7 +157,7 @@ export function buildMappingUserPrompt(
 
   return `## Session
 Title: ${session.title}
-${session.rootFocus ? `Framing Focus: ${session.rootFocus}\n` : ""}
+${session.rootFocus ? `Framing Focus: ${session.rootFocus}\n` : ""}${session.meetingStartedAt ? `Meeting Started: ${session.meetingStartedAt}\n` : ""}${session.attendees?.length ? `Attendees (including people who may not speak): ${session.attendees.join(", ")}\n` : ""}
 ## Speakers
 ${speakerList}
 

@@ -33,12 +33,16 @@ import {
 import { isValidYouTubeUrl, parseDownloadProgress } from "../server/lib/youtube";
 import { parseTranscript } from "../server/lib/transcript";
 import { formatTranscriptAsText } from "../src/lib/export";
-import { AppendTurnsRequestSchema, IBISOpBatchSchema } from "../shared/schemas/contracts";
-import { SessionSSEEventSchema } from "../shared/schemas/events";
+import {
+  AppendTurnsRequestSchema,
+  IBISOpBatchSchema,
+  SessionInputSchema,
+} from "../shared/schemas/contracts";
+import { SessionSSEEventSchema, type SessionSSEEvent } from "../shared/schemas/events";
 import { toOpenApiComponents } from "../shared/schemas/registry";
 import { readFormData, startInBackground } from "../server/lib/http";
 import { mutate } from "swr";
-import { audioCacheKey } from "../src/lib/format";
+import { audioCacheKey, meetingAttendees, turnSpokenAt } from "../src/lib/format";
 import { applySessionEvent, keys, mergeSessionList, reduceSessionEvent } from "../src/lib/queries";
 import {
   appendInboxEvent,
@@ -2057,5 +2061,76 @@ describe("SessionStore live status tracking", () => {
     expect(store.getLiveStatus(s2.id).speech?.state).toBe("listening");
     store.deleteSession(s2.id);
     expect(store.getLiveStatus(s2.id)).toEqual({ speech: undefined, mapper: undefined });
+  });
+});
+
+describe("meeting date and attendees", () => {
+  it("stores, broadcasts, dedupes, and clears meeting details", () => {
+    const store = createIsolatedStore();
+    const session = store.createSession({ title: "Planning" });
+    const events: SessionSSEEvent[] = [];
+    store.subscribe(session.id, (event) => events.push(event));
+
+    store.updateSessionMeta(session.id, {
+      meetingStartedAt: "2026-12-07T14:00:00.000Z",
+      attendees: [" Alice ", "Bob", "alice", ""],
+    });
+    expect(store.getSession(session.id)?.meetingStartedAt).toBe("2026-12-07T14:00:00.000Z");
+    expect(store.getSession(session.id)?.attendees).toEqual(["Alice", "Bob"]);
+    const updated = events.find((e) => e.type === "session.updated");
+    expect(updated).toMatchObject({
+      meetingStartedAt: "2026-12-07T14:00:00.000Z",
+      attendees: ["Alice", "Bob"],
+    });
+    expect(store.listSessions()[0]?.meetingStartedAt).toBe("2026-12-07T14:00:00.000Z");
+
+    // A title change from the mapper keeps the meeting details on the client
+    store.applyMapOps(session.id, {
+      actor: "agent",
+      ops: [{ op: "set_title", title: "Q1 planning" }],
+    });
+    expect(events.filter((e) => e.type === "session.updated").at(-1)).toMatchObject({
+      title: "Q1 planning",
+      attendees: ["Alice", "Bob"],
+    });
+
+    store.updateSessionMeta(session.id, { meetingStartedAt: null, attendees: [] });
+    expect(store.getSession(session.id)?.meetingStartedAt).toBeUndefined();
+    expect(store.getSession(session.id)?.attendees).toBeUndefined();
+  });
+
+  it("accepts ISO date-times with an offset or null, and rejects other dates", () => {
+    expect(SessionInputSchema.safeParse({ meetingStartedAt: "2026-12-07T14:00:00Z" }).success).toBe(true);
+    expect(
+      SessionInputSchema.safeParse({ meetingStartedAt: "2026-12-07T09:00:00-05:00" }).success
+    ).toBe(true);
+    expect(SessionInputSchema.safeParse({ meetingStartedAt: null }).success).toBe(true);
+    expect(SessionInputSchema.safeParse({ meetingStartedAt: "next Tuesday" }).success).toBe(false);
+    expect(SessionInputSchema.safeParse({ attendees: ["  "] }).success).toBe(false);
+  });
+
+  it("puts the meeting date and attendees in the mapper prompt", () => {
+    const store = createIsolatedStore();
+    const session = store.createSession({
+      title: "Sync",
+      meetingStartedAt: "2026-12-07T14:00:00.000Z",
+      attendees: ["Carol"],
+    });
+    const prompt = buildMappingUserPrompt(session, []);
+    expect(prompt).toContain("Meeting Started: 2026-12-07T14:00:00.000Z");
+    expect(prompt).toContain("Attendees (including people who may not speak): Carol");
+  });
+
+  it("dates turns from the meeting start and merges named speakers with attendees", () => {
+    expect(turnSpokenAt(undefined, 10)).toBeUndefined();
+    expect(turnSpokenAt("2026-12-07T14:00:00.000Z", 90)?.toISOString()).toBe(
+      "2026-12-07T14:01:30.000Z"
+    );
+    expect(
+      meetingAttendees({
+        speakers: [{ name: "Alice" }, { name: "Speaker 2" }],
+        attendees: ["alice", "Dana"],
+      })
+    ).toEqual(["Alice", "Dana"]);
   });
 });

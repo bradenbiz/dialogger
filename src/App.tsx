@@ -1002,6 +1002,19 @@ export function App() {
               <HostContextBar
                 items={session?.hostContext}
                 speakers={session?.speakers}
+                meeting={session}
+                onChangeMeetingStartedAt={(meetingStartedAt) => {
+                  if (!session) return;
+                  void api
+                    .updateSession(session.id, { meetingStartedAt })
+                    .catch((err) => reportError("Session", err));
+                }}
+                onChangeAttendees={(attendees) => {
+                  if (!session) return;
+                  void api
+                    .updateSession(session.id, { attendees })
+                    .catch((err) => reportError("Session", err));
+                }}
                 onAddContext={(category: HostContextCategory, summary: string) => {
                   if (!session) return;
                   void api.applyMapOps(session.id, {
